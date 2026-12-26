@@ -28,11 +28,19 @@ export ERHAI_KREL="$KREL"
 export DIST
 
 create_source_tar() {
-  local pkg
+  local pkg tmp
+  tmp="$(mktemp)"
+  tar -C "$ROOT" \
+    --exclude='./.git' --exclude='./dist' --exclude='./target*' \
+    --exclude='./packaging/*/src' --exclude='./packaging/*/pkg' \
+    --exclude='./packaging/*/*.tar.gz' --exclude='./packaging/*/*.ko' \
+    --exclude='./packaging/*/*.pkg.tar.zst' \
+    --transform="s|^\.|$SRC_NAME|" \
+    -czf "$tmp" .
   for pkg in gaze-bridge gaze-overlay pad2pro-face-unlock; do
-    git -C "$ROOT" archive --format=tar.gz --prefix="$SRC_NAME/" \
-      -o "$ROOT/packaging/$pkg/$SRC_TAR" HEAD
+    cp -f "$tmp" "$ROOT/packaging/$pkg/$SRC_TAR"
   done
+  rm -f "$tmp"
 }
 
 build_pkg() {
