@@ -1,0 +1,7 @@
+post_install() {
+  cat <<'EOF'
+Run 'pad2pro-face-setup' as your regular user (once), then enroll your face:
+  pad2pro-face-setup
+  gaze add-face default
+EOF
+}

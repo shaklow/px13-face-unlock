@@ -105,6 +105,10 @@ pad2pro-face-setup               # once, as your regular user (asks for sudo)
 gaze add-face default            # enroll; run in a real terminal (TUI)
 ```
 
+If you previously installed with the raw `install.sh`, run
+`bash install.sh uninstall` first (or pass `--overwrite` to `pacman -U`) so
+the package files do not conflict with the old copies.
+
 `pad2pro-face-setup` is `install.sh --packaged`: it loads the module, applies
 udev permissions, enables `gaze-bridge` and `gazed`, updates
 `/etc/gaze/config.toml`, PAM (`/etc/pam.d/login`) and Noctalia's config, and

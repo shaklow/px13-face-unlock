@@ -14,6 +14,7 @@ depends=(
 )
 optdepends=('noctalia: lock screen empty-password integration')
 options=('!debug' '!strip')
+install='pad2pro-face-unlock.install'
 source=("px13-face-unlock-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
@@ -23,12 +24,4 @@ package() {
   install -Dm755 "$src/packaging/pad2pro-face-unlock/pad2pro-face-setup" \
     "$pkgdir/usr/bin/pad2pro-face-setup"
   install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-}
-
-post_install() {
-  cat <<'EOF'
-Run 'pad2pro-face-setup' as your regular user (once), then enroll your face:
-  pad2pro-face-setup
-  gaze add-face default
-EOF
 }
