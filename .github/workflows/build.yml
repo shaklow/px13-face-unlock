@@ -107,11 +107,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh release view ci-latest >/dev/null 2>&1; then
-            gh release upload ci-latest dist/* --clobber
+          REPO="$GITHUB_REPOSITORY"
+          DIST="$GITHUB_WORKSPACE/dist"
+          if gh release view ci-latest -R "$REPO" >/dev/null 2>&1; then
+            gh release upload ci-latest -R "$REPO" "$DIST"/* --clobber
           else
-            gh release create ci-latest --prerelease \
+            gh release create ci-latest -R "$REPO" --prerelease \
               --title "CI latest (aarch64)" \
               --notes "Rolling build from main (kernel $KREL)" \
-              dist/*
+              "$DIST"/*
           fi
