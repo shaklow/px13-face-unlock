@@ -258,6 +258,8 @@ FACES="$(gaze list-faces 2>/dev/null || true)"
 toml_set "$GAZE_CONFIG" cameras rgb "\"$CAMERA_DEVICE\"" sudo
 toml_set "$GAZE_CONFIG" cameras ir '""' sudo
 toml_set "$GAZE_CONFIG" cameras allow_nonphysical_rgb true sudo
+# braun's auto exposure starts dark; let those frames through until it settles.
+toml_set "$GAZE_CONFIG" cameras dark_luma_threshold 0 sudo
 toml_set "$GAZE_CONFIG" cameras emitter_enabled false sudo
 toml_set "$GAZE_CONFIG" cameras auto_rotate false sudo
 toml_set "$GAZE_CONFIG" security level '"high"' sudo
