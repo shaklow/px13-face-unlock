@@ -250,10 +250,11 @@ fi
 echo "    gaze-bridge $(systemctl is-active gaze-bridge 2>/dev/null || true), $CAMERA_DEVICE ready"
 
 echo "==> 2/6 Gaze daemon and configuration"
-sudo systemctl enable --now gazed
+# Update the config before starting gazed: with encrypt_templates = true and
+# no TPM, gazed refuses to start.
+sudo systemctl enable gazed >/dev/null
 CHANGED=0
 OLD_LEVEL="$(toml_get "$GAZE_CONFIG" security level)"
-FACES="$(gaze list-faces 2>/dev/null || true)"
 # braun renders the front camera through the v4l2loopback node. There is no
 # IR camera: RGB only, with Gaze's liveness model as anti-spoofing.
 toml_set "$GAZE_CONFIG" cameras rgb "\"$CAMERA_DEVICE\"" sudo
@@ -269,12 +270,13 @@ toml_set "$GAZE_CONFIG" inference device '"cpu"' sudo
 # No TPM on this tablet: encrypt_templates = true makes gazed fail closed.
 toml_set "$GAZE_CONFIG" storage encrypt_templates false sudo
 toml_set "$GAZE_CONFIG" auth abort_if_lid_closed false sudo
+sudo systemctl restart gazed
 if [ "$CHANGED" = 1 ]; then
-  sudo systemctl restart gazed
   echo "    Updated $GAZE_CONFIG, restarted gazed"
 else
-  echo "    $GAZE_CONFIG already set"
+  echo "    $GAZE_CONFIG already set, restarted gazed"
 fi
+FACES="$(gaze list-faces 2>/dev/null || true)"
 if [ -n "$OLD_LEVEL" ] && [ "$OLD_LEVEL" != '"high"' ] && grep -q '•' <<< "$FACES"; then
   echo "    WARNING: level changed from $OLD_LEVEL to \"high\"; templates are tied to the"
   echo "    recognizer model, so re-enroll: gaze remove-face <name> && gaze add-face <name>"
