@@ -110,12 +110,17 @@ impl Reply {
                     slot_bytes,
                 }
             }
-            2 => Reply::Frame {
-                slot: reader.u32()?,
-                width: reader.u32()?,
-                height: reader.u32()?,
-                sequence: reader.u64()?,
-            },
+            2 => {
+                let slot = reader.u32()?;
+                let width = reader.u32()?;
+                let height = reader.u32()?;
+                let _sequence = reader.u64()?;
+                Reply::Frame {
+                    slot,
+                    width,
+                    height,
+                }
+            }
             3 | 4 => Reply::Other,
             5 => Reply::Failed(reader.u32()?, reader.rest()),
             _ => return None,

@@ -74,7 +74,7 @@ fn parse_args() -> Result<Config, String> {
 fn run() -> Result<(), String> {
     let config = parse_args()?;
     let front = front_camera()?;
-    let camera_id = config.camera.unwrap_or(front.id.clone());
+    let camera_id = config.camera.clone().unwrap_or(front.id.clone());
     let preview = preview_size(front.width, front.height);
     if config.probe {
         return probe(&camera_id, preview);
@@ -262,13 +262,70 @@ impl Session {
 // ---------------------------------------------------------------------------
 // v4l2loopback output
 
-fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
+const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     u32::from_le_bytes([a, b, c, d])
 }
 
 /// `V4L2_PIX_FMT_ABGR32` ('AR24'): 32-bit BGRA, bytes B, G, R, A on
 /// little-endian, which is braun's preview layout and GStreamer's BGRA.
 const V4L2_PIX_FMT_ABGR32: u32 = fourcc(b'A', b'R', b'2', b'4');
+const V4L2_BUF_TYPE_VIDEO_OUTPUT: u32 = 2;
+const V4L2_FIELD_NONE: u32 = 1;
+/// `_IOWR('V', 5, struct v4l2_format)` with a 208-byte v4l2_format
+/// (asm-generic ioctl encoding, used on arm64).
+const VIDIOC_S_FMT: u64 = 0xc0d05605;
+
+/// `struct v4l2_pix_format` from linux/videodev2.h.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PixFormat {
+    width: u32,
+    height: u32,
+    pixelformat: u32,
+    field: u32,
+    bytesperline: u32,
+    sizeimage: u32,
+    colorspace: u32,
+    priv_: u32,
+    flags: u32,
+    ycbcr_enc: u32,
+    quantization: u32,
+    xfer_func: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union FormatUnion {
+    pix: PixFormat,
+    raw: [u8; 200],
+}
+
+/// `struct v4l2_format`: a u32 type, padding, then a 200-byte union at
+/// offset 8.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct V4l2Format {
+    type_: u32,
+    _pad: u32,
+    fmt: FormatUnion,
+}
+
+fn pix_format(width: u32, height: u32) -> PixFormat {
+    PixFormat {
+        width,
+        height,
+        pixelformat: V4L2_PIX_FMT_ABGR32,
+        field: V4L2_FIELD_NONE,
+        bytesperline: width * 4,
+        sizeimage: width * height * 4,
+        colorspace: 0,
+        priv_: 0,
+        flags: 0,
+        ycbcr_enc: 0,
+        quantization: 0,
+        xfer_func: 0,
+    }
+}
 
 struct Loopback {
     file: File,
@@ -293,17 +350,23 @@ impl Loopback {
                 libc::removexattr(cpath.as_ptr(), c"system.posix_acl_access".as_ptr());
             }
         }
-        let mut fmt: libc::v4l2_format = unsafe { std::mem::zeroed() };
-        fmt.type_ = libc::V4L2_BUF_TYPE_VIDEO_OUTPUT;
-        set_format(&mut fmt, width, height);
-        // SAFETY: `fmt` is a valid v4l2_format for VIDIOC_S_FMT.
-        if unsafe { libc::ioctl(file.as_raw_fd(), libc::VIDIOC_S_FMT as _, &mut fmt) } < 0 {
+        let mut fmt = V4l2Format {
+            type_: V4L2_BUF_TYPE_VIDEO_OUTPUT,
+            _pad: 0,
+            fmt: FormatUnion {
+                pix: pix_format(width, height),
+            },
+        };
+        // SAFETY: `fmt` is a u32 type, padding and a 200-byte v4l2_format
+        // union, matching struct v4l2_format for VIDIOC_S_FMT.
+        if unsafe { libc::ioctl(file.as_raw_fd(), VIDIOC_S_FMT as libc::c_ulong, &mut fmt) } < 0 {
             let error = io::Error::last_os_error();
             return Err(format!("VIDIOC_S_FMT on {path} failed: {error}"));
         }
-        let actual_width = unsafe { fmt.fmt.pix.width };
-        let actual_height = unsafe { fmt.fmt.pix.height };
-        let actual_format = unsafe { fmt.fmt.pix.pixelformat };
+        // SAFETY: VIDIOC_S_FMT filled in the pix union member.
+        let actual = unsafe { fmt.fmt.pix };
+        let (actual_width, actual_height, actual_format) =
+            (actual.width, actual.height, actual.pixelformat);
         if actual_width != width || actual_height != height || actual_format != V4L2_PIX_FMT_ABGR32 {
             return Err(format!(
                 "{path} negotiated {}x{} fourcc {:#010x}, wanted {width}x{height} ABGR32",
@@ -342,19 +405,6 @@ impl Loopback {
                 return Err(error);
             }
         }
-    }
-}
-
-fn set_format(fmt: &mut libc::v4l2_format, width: u32, height: u32) {
-    // SAFETY: `fmt.fmt.pix` is a plain-old-data union field of a zeroed
-    // v4l2_format.
-    unsafe {
-        fmt.fmt.pix.width = width;
-        fmt.fmt.pix.height = height;
-        fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_ABGR32;
-        fmt.fmt.pix.field = libc::V4L2_FIELD_NONE;
-        fmt.fmt.pix.bytesperline = width * 4;
-        fmt.fmt.pix.sizeimage = width * height * 4;
     }
 }
 
@@ -486,9 +536,9 @@ fn braun_busy() -> bool {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+        if name.to_str().and_then(|s| s.parse::<u32>().ok()).is_none() {
             continue;
-        };
+        }
         let comm = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
         if comm.trim() != "braun" {
             continue;
