@@ -221,6 +221,7 @@ if [ "$PACKAGED" = 1 ]; then
     exit 1
   }
   echo "    using packaged module and bridge"
+  sudo depmod -a "$KREL" 2>/dev/null || true
 else
   printf '%s\n' "options v4l2loopback video_nr=$VIDEO_NR card_label=\"gaze-rgb\"" |
     sudo install -Dm644 /dev/stdin "$MODPROBE_CONF"
@@ -276,6 +277,7 @@ After=dbus.service braun.service systemd-udevd.service
 Wants=braun.service
 
 [Service]
+ExecStartPre=-/usr/bin/depmod -a
 ExecStartPre=-/usr/bin/modprobe v4l2loopback
 ExecStart=$BRIDGE_BIN --device $CAMERA_DEVICE
 Restart=always

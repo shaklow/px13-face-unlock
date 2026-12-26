@@ -1,11 +1,19 @@
+_update_depmod() {
+  local dir
+  for dir in /usr/lib/modules/*; do
+    [ -d "$dir" ] || continue
+    depmod -a "${dir##*/}" 2>/dev/null || true
+  done
+}
+
 post_install() {
-  depmod -a "$(uname -r)" 2>/dev/null || true
+  _update_depmod
 }
 
 post_upgrade() {
-  depmod -a "$(uname -r)" 2>/dev/null || true
+  _update_depmod
 }
 
 post_remove() {
-  depmod -a "$(uname -r)" 2>/dev/null || true
+  _update_depmod
 }
