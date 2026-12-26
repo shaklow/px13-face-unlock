@@ -1,0 +1,13 @@
+[Unit]
+Description=Braun camera to V4L2 loopback bridge for Gaze
+After=dbus.service braun.service systemd-udevd.service
+Wants=braun.service
+
+[Service]
+ExecStartPre=-/usr/bin/modprobe v4l2loopback
+ExecStart=/usr/libexec/gaze-bridge --device /dev/video42
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Configure the pad2pro-face-unlock packages: module, bridge, Gaze, PAM,
+# Noctalia and the overlay.
+exec /usr/share/pad2pro-face-unlock/install.sh --packaged "$@"

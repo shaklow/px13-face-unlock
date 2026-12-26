@@ -1,4 +1,4 @@
-name: Build ARM64 artifacts
+name: Build ARM64 artifacts and Arch packages
 
 on:
   push:
@@ -20,7 +20,7 @@ defaults:
 
 jobs:
   build:
-    name: Build gaze-bridge, gaze-overlay and v4l2loopback (aarch64)
+    name: Build Arch packages and raw artifacts (aarch64)
     runs-on: ubuntu-24.04-arm
     container:
       image: menci/archlinuxarm:base-devel
@@ -46,17 +46,10 @@ jobs:
           pacman -Sy --noconfirm
           pacman -S --noconfirm --needed \
             git rust pkgconf gtk4 gtk4-layer-shell \
-            linux-erhai-testing-headers zstd github-cli
+            linux-erhai-testing-headers zstd github-cli \
+            sudo fakeroot
           rustc --version
           cargo --version
-
-      - name: Build gaze-bridge
-        run: |
-          cargo build --release --manifest-path gaze-bridge/Cargo.toml
-
-      - name: Build gaze-overlay
-        run: |
-          cargo build --release --locked --manifest-path gaze-overlay/Cargo.toml
 
       - name: Build v4l2loopback module for erhai-testing
         run: |
@@ -84,15 +77,29 @@ jobs:
           mkdir -p dist
           cp "$KO" "dist/v4l2loopback-$KREL.ko"
 
+      - name: Build Arch Linux packages
+        run: |
+          set -euo pipefail
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+          echo 'builder ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          chmod 440 /etc/sudoers.d/builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          sudo -H -u builder env \
+            KREL="$KREL" \
+            DIST="$GITHUB_WORKSPACE/dist" \
+            CARGO_TARGET_DIR=/tmp/gaze-cargo-target \
+            bash "$GITHUB_WORKSPACE/packaging/build.sh" "$KREL"
+
       - name: Stage artifacts
         run: |
           set -euo pipefail
-          mkdir -p dist
-          cp gaze-bridge/target/release/gaze-bridge dist/gaze-bridge
-          cp gaze-overlay/target/release/gaze-overlay dist/gaze-overlay
-          file dist/gaze-bridge dist/gaze-overlay "dist/v4l2loopback-$KREL.ko"
-          (cd dist && sha256sum gaze-bridge gaze-overlay "v4l2loopback-$KREL.ko" > SHA256SUMS)
           ls -la dist
+          file dist/gaze-bridge dist/gaze-overlay "dist/v4l2loopback-$KREL.ko"
+          for pkg in dist/*.pkg.tar.zst; do
+            echo "== $pkg"
+            pacman -Qp --info "$pkg"
+          done
+          (cd dist && rm -f SHA256SUMS && sha256sum $(ls | grep -vx SHA256SUMS) > SHA256SUMS && cat SHA256SUMS)
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -113,7 +120,7 @@ jobs:
             gh release upload ci-latest -R "$REPO" "$DIST"/* --clobber
           else
             gh release create ci-latest -R "$REPO" --prerelease \
-              --title "CI latest (aarch64)" \
-              --notes "Rolling build from main (kernel $KREL)" \
+              --title "CI latest (aarch64 packages)" \
+              --notes "Rolling build from main (kernel $KREL): Arch packages, raw binaries and v4l2loopback.ko" \
               "$DIST"/*
           fi

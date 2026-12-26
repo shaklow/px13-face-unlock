@@ -1,0 +1,37 @@
+# Maintainer: Erenche <121038637+shaklow@users.noreply.github.com>
+pkgname=gaze-bridge
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Relay braun camera previews to v4l2loopback for Gaze (OnePlus Pad 2 Pro)'
+arch=('aarch64')
+url='https://github.com/shaklow/px13-face-unlock'
+license=('MIT')
+depends=('glibc' 'kmod')
+optdepends=(
+  'v4l2loopback-erhai-testing: v4l2loopback kernel module for the erhai-testing kernel'
+  'gaze: face authentication daemon'
+)
+makedepends=('rust')
+options=('!debug' '!strip')
+source=("px13-face-unlock-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+_target="${CARGO_TARGET_DIR:-$srcdir/target}"
+
+build() {
+  cd "$srcdir/px13-face-unlock-$pkgver"
+  CARGO_TARGET_DIR="$_target" cargo build --release --manifest-path gaze-bridge/Cargo.toml
+}
+
+package() {
+  local src="$srcdir/px13-face-unlock-$pkgver"
+  install -Dm755 "$_target/release/gaze-bridge" "$pkgdir/usr/libexec/gaze-bridge"
+  install -Dm644 "$src/gaze-bridge/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$src/packaging/gaze-bridge/gaze-bridge.service" \
+    "$pkgdir/usr/lib/systemd/system/gaze-bridge.service"
+  install -Dm644 "$src/packaging/gaze-bridge/gaze-v4l2loopback.conf" \
+    "$pkgdir/etc/modprobe.d/gaze-v4l2loopback.conf"
+  install -Dm644 "$src/packaging/gaze-bridge/gaze-modules-load.conf" \
+    "$pkgdir/etc/modules-load.d/gaze-v4l2loopback.conf"
+  install -Dm644 "$src/packaging/gaze-bridge/71-gaze-rgb.rules" \
+    "$pkgdir/etc/udev/rules.d/71-gaze-rgb.rules"
+}

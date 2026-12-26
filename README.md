@@ -85,6 +85,35 @@ Prerequisites on the tablet:
 - `gaze` 0.7+ installed (`sudo pacman -S gaze`)
 - `noctalia` (optional; skipped if absent)
 
+### Arch packages (recommended)
+
+Every push to `main` builds four packages with `makepkg` and attaches them to
+the `ci-latest` release:
+
+- `pad2pro-face-unlock` — setup helper and meta package (depends on the three below and `gaze`)
+- `gaze-bridge` — relay binary, systemd unit, udev rule, modprobe/modules-load config
+- `gaze-overlay` — overlay binary and user service (depends on `gtk4`, `gtk4-layer-shell`)
+- `v4l2loopback-erhai-testing` — kernel module for the current erhai-testing kernel
+
+```sh
+gh release download ci-latest -R shaklow/px13-face-unlock -D dist --clobber
+sudo pacman -U dist/pad2pro-face-unlock-*.pkg.tar.zst \
+               dist/gaze-bridge-*.pkg.tar.zst \
+               dist/gaze-overlay-*.pkg.tar.zst \
+               dist/v4l2loopback-erhai-testing-*.pkg.tar.zst
+pad2pro-face-setup               # once, as your regular user (asks for sudo)
+gaze add-face default            # enroll; run in a real terminal (TUI)
+```
+
+`pad2pro-face-setup` is `install.sh --packaged`: it loads the module, applies
+udev permissions, enables `gaze-bridge` and `gazed`, updates
+`/etc/gaze/config.toml`, PAM (`/etc/pam.d/login`) and Noctalia's config, and
+enables the overlay user service. Remove the packages with
+`sudo pacman -Rns pad2pro-face-unlock v4l2loopback-erhai-testing gaze-bridge gaze-overlay`
+(run `pad2pro-face-setup uninstall` first to revert PAM/Noctalia settings).
+
+### Raw installer (alternate)
+
 ```sh
 bash install.sh                  # downloads ci-latest artifacts; --from DIR uses local files
 gaze add-face default            # enroll; run in a real terminal (TUI)
@@ -178,7 +207,8 @@ camera.
 install.sh               module, bridge, Gaze config, PAM, lock screen, overlay (uninstall too)
 gaze-bridge/             braun (org.braun.Camera1) -> v4l2loopback relay (Rust)
 gaze-overlay/            Face ID-style overlay (Rust, GTK4) and its user service
-.github/workflows/       arm64 CI: builds bridge, overlay and v4l2loopback module, publishes ci-latest
+packaging/               PKGBUILDs, build.sh (makepkg driver) and pad2pro-face-setup wrapper
+.github/workflows/       arm64 CI: builds binaries, v4l2loopback module and Arch packages, publishes ci-latest
 ```
 
 ## Credits

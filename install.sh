@@ -2,8 +2,9 @@
 # Face unlock for the OnePlus Pad 2 Pro (Erhai / Denial / Arch Linux ARM)
 # with Gaze: braun's front camera is relayed through v4l2loopback.
 # Run as a regular user; requests sudo when required.
-#   bash install.sh [--no-overlay] [--from DIR]
+#   bash install.sh [--no-overlay] [--from DIR] [--packaged]
 #   bash install.sh uninstall
+# --packaged is used by pad2pro-face-setup after installing the Arch packages.
 #
 # Installs the v4l2loopback module and bridge, points Gaze at the loopback
 # node (RGB only, no IR camera on this tablet), adds face auth to the
@@ -35,15 +36,16 @@ OVERLAY_UNIT="$CONFIG_HOME/systemd/user/gaze-overlay.service"
 PAM_FAILLOCK='-auth       requisite     pam_faillock.so preauth'
 PAM_GAZE='auth        sufficient    pam_gaze.so'
 
-ACTION=install OVERLAY=1 CHANGED=0
+ACTION=install OVERLAY=1 CHANGED=0 PACKAGED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     uninstall) ACTION=uninstall ;;
     --no-overlay) OVERLAY=0 ;;
+    --packaged) PACKAGED=1 ;;
     --from) shift; DIST_DIR="${1:-}"; [ -n "$DIST_DIR" ] || { echo "--from needs a directory" >&2; exit 2; } ;;
     --from=*) DIST_DIR="${1#--from=}" ;;
-    -h|--help) echo "usage: bash install.sh [--no-overlay] [--from DIR] | uninstall"; exit 0 ;;
-    *) echo "usage: bash install.sh [--no-overlay] [--from DIR] | uninstall" >&2; exit 2 ;;
+    -h|--help) echo "usage: bash install.sh [--no-overlay] [--from DIR] [--packaged] | uninstall"; exit 0 ;;
+    *) echo "usage: bash install.sh [--no-overlay] [--from DIR] [--packaged] | uninstall" >&2; exit 2 ;;
   esac
   shift
 done
@@ -124,14 +126,19 @@ pam_remove() {
 }
 
 if [ "$ACTION" = uninstall ]; then
-  echo "==> Removing the bridge, module and udev rule (requires sudo)"
-  sudo systemctl disable --now gaze-bridge 2>/dev/null || true
-  sudo rm -f "$BRIDGE_UNIT" "$BRIDGE_BIN" "$UDEV_RULE" "$MODPROBE_CONF" "$MODULES_LOAD_CONF"
-  sudo systemctl daemon-reload 2>/dev/null || true
-  sudo udevadm control --reload-rules 2>/dev/null || true
-  if [ -e "$MODULE_DEST" ] || [ -e "$MODULE_DEST.zst" ]; then
-    sudo rm -f "$MODULE_DEST" "$MODULE_DEST.zst"
-    sudo depmod -a "$KREL" 2>/dev/null || true
+  if [ "$PACKAGED" = 0 ]; then
+    echo "==> Removing the bridge, module and udev rule (requires sudo)"
+    sudo systemctl disable --now gaze-bridge 2>/dev/null || true
+    sudo rm -f "$BRIDGE_UNIT" "$BRIDGE_BIN" "$UDEV_RULE" "$MODPROBE_CONF" "$MODULES_LOAD_CONF"
+    sudo systemctl daemon-reload 2>/dev/null || true
+    sudo udevadm control --reload-rules 2>/dev/null || true
+    if [ -e "$MODULE_DEST" ] || [ -e "$MODULE_DEST.zst" ]; then
+      sudo rm -f "$MODULE_DEST" "$MODULE_DEST.zst"
+      sudo depmod -a "$KREL" 2>/dev/null || true
+    fi
+  else
+    echo "==> Stopping the bridge (packages stay installed)"
+    sudo systemctl disable --now gaze-bridge 2>/dev/null || true
   fi
   sudo modprobe -r v4l2loopback 2>/dev/null || true
 
@@ -145,12 +152,19 @@ if [ "$ACTION" = uninstall ]; then
 
   echo "==> Removing the overlay"
   systemctl --user disable --now gaze-overlay 2>/dev/null || true
-  rm -f "$OVERLAY_BIN" "$OVERLAY_UNIT"
+  if [ "$PACKAGED" = 0 ]; then
+    rm -f "$OVERLAY_BIN" "$OVERLAY_UNIT"
+  fi
   systemctl --user daemon-reload 2>/dev/null || true
 
   echo
   echo "==> Done. Gaze itself is still installed (sudo/polkit face auth, enrolled faces)."
-  echo "    Remove it with: sudo pacman -Rns gaze   (also cleans sudo and polkit-1)"
+  if [ "$PACKAGED" = 1 ]; then
+    echo "    Remove the packages with:"
+    echo "      sudo pacman -Rns pad2pro-face-unlock v4l2loopback-erhai-testing gaze-bridge gaze-overlay"
+  else
+    echo "    Remove it with: sudo pacman -Rns gaze   (also cleans sudo and polkit-1)"
+  fi
   exit 0
 fi
 
@@ -169,7 +183,7 @@ systemctl is-active --quiet braun.service || sudo systemctl start braun.service
 echo "    gaze $(gaze --version 2>/dev/null | awk '{print $2}'), kernel $KREL"
 
 echo "==> 1/6 v4l2loopback module and bridge (requires sudo)"
-if [ ! -e "$MODULE_DEST" ] && [ ! -e "$MODULE_DEST.zst" ]; then
+if [ "$PACKAGED" = 0 ] && [ ! -e "$MODULE_DEST" ] && [ ! -e "$MODULE_DEST.zst" ]; then
   TMP="$(mktemp --suffix=.ko)"
   fetch_artifact "v4l2loopback-$KREL.ko" "$TMP"
   if command -v modinfo >/dev/null; then
@@ -184,13 +198,29 @@ if [ ! -e "$MODULE_DEST" ] && [ ! -e "$MODULE_DEST.zst" ]; then
   rm -f "$TMP"
   sudo depmod -a "$KREL"
   echo "    installed $MODULE_DEST"
-else
+elif [ "$PACKAGED" = 0 ]; then
   echo "    module already installed at $MODULE_DEST"
 fi
-printf '%s\n' "options v4l2loopback video_nr=$VIDEO_NR card_label=\"gaze-rgb\"" |
-  sudo install -Dm644 /dev/stdin "$MODPROBE_CONF"
-printf '%s\n' v4l2loopback |
-  sudo install -Dm644 /dev/stdin "$MODULES_LOAD_CONF"
+if [ "$PACKAGED" = 1 ]; then
+  [ -e "$MODULE_DEST" ] || [ -e "$MODULE_DEST.zst" ] || {
+    echo "Error: v4l2loopback-erhai-testing is not installed for kernel $KREL ($MODULE_DEST missing)." >&2
+    exit 1
+  }
+  [ -x "$BRIDGE_BIN" ] || {
+    echo "Error: gaze-bridge package is not installed ($BRIDGE_BIN missing)." >&2
+    exit 1
+  }
+  [ -f "$MODPROBE_CONF" ] && [ -f "$MODULES_LOAD_CONF" ] || {
+    echo "Error: packaged module config $MODPROBE_CONF / $MODULES_LOAD_CONF is missing." >&2
+    exit 1
+  }
+  echo "    using packaged module and bridge"
+else
+  printf '%s\n' "options v4l2loopback video_nr=$VIDEO_NR card_label=\"gaze-rgb\"" |
+    sudo install -Dm644 /dev/stdin "$MODPROBE_CONF"
+  printf '%s\n' v4l2loopback |
+    sudo install -Dm644 /dev/stdin "$MODULES_LOAD_CONF"
+fi
 if [ -e /sys/module/v4l2loopback ] &&
    [ "$(cat /sys/module/v4l2loopback/parameters/video_nr 2>/dev/null || true)" != "$VIDEO_NR" ]; then
   sudo modprobe -r v4l2loopback 2>/dev/null || true
@@ -210,10 +240,17 @@ NODE_NAME="$(cat "/sys/class/video4linux/video$VIDEO_NR/name" 2>/dev/null || tru
   echo "Error: $CAMERA_DEVICE is not the gaze-rgb v4l2loopback node (name: ${NODE_NAME:-missing})." >&2
   exit 1
 }
-cat <<EOF | sudo install -Dm644 /dev/stdin "$UDEV_RULE"
+if [ "$PACKAGED" = 1 ]; then
+  [ -f "$UDEV_RULE" ] || {
+    echo "Error: packaged udev rule $UDEV_RULE is missing." >&2
+    exit 1
+  }
+else
+  cat <<EOF | sudo install -Dm644 /dev/stdin "$UDEV_RULE"
 # Gaze's RGB loopback node: root:video 0660 without the seat uaccess ACL.
 KERNEL=="video$VIDEO_NR", SUBSYSTEM=="video4linux", TAG-="uaccess", OWNER="root", GROUP="video", MODE="0660"
 EOF
+fi
 sudo udevadm control --reload-rules 2>/dev/null || true
 sudo udevadm trigger --action=change --sysname-match="video$VIDEO_NR" 2>/dev/null || true
 sudo udevadm settle 2>/dev/null || true
@@ -221,11 +258,12 @@ sudo chown root:video "$CAMERA_DEVICE"
 sudo chmod 0660 "$CAMERA_DEVICE"
 sudo setfacl -b "$CAMERA_DEVICE" 2>/dev/null || true
 
-TMP="$(mktemp)"
-fetch_artifact gaze-bridge "$TMP"
-sudo install -Dm755 "$TMP" "$BRIDGE_BIN"
-rm -f "$TMP"
-cat <<EOF | sudo install -Dm644 /dev/stdin "$BRIDGE_UNIT"
+if [ "$PACKAGED" = 0 ]; then
+  TMP="$(mktemp)"
+  fetch_artifact gaze-bridge "$TMP"
+  sudo install -Dm755 "$TMP" "$BRIDGE_BIN"
+  rm -f "$TMP"
+  cat <<EOF | sudo install -Dm644 /dev/stdin "$BRIDGE_UNIT"
 [Unit]
 Description=Braun camera to V4L2 loopback bridge for Gaze
 After=dbus.service braun.service systemd-udevd.service
@@ -240,6 +278,12 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 EOF
+else
+  [ -f /usr/lib/systemd/system/gaze-bridge.service ] || {
+    echo "Error: packaged gaze-bridge.service is missing." >&2
+    exit 1
+  }
+fi
 sudo systemctl daemon-reload
 sudo systemctl enable gaze-bridge >/dev/null
 sudo systemctl restart gaze-bridge
@@ -306,22 +350,33 @@ echo "==> 5/6 Face ID-style overlay"
 if [ "$OVERLAY" = 0 ]; then
   echo "    (skipped: --no-overlay)"
 else
-  MISSING_PKGS="$(pacman -T gtk4 gtk4-layer-shell 2>/dev/null || true)"
-  if [ -n "$MISSING_PKGS" ]; then
-    # shellcheck disable=SC2086
-    sudo pacman -S --needed --noconfirm $MISSING_PKGS
+  if [ "$PACKAGED" = 1 ]; then
+    command -v gaze-overlay >/dev/null || {
+      echo "Error: gaze-overlay package is not installed." >&2
+      exit 1
+    }
+  else
+    MISSING_PKGS="$(pacman -T gtk4 gtk4-layer-shell 2>/dev/null || true)"
+    if [ -n "$MISSING_PKGS" ]; then
+      # shellcheck disable=SC2086
+      sudo pacman -S --needed --noconfirm $MISSING_PKGS
+    fi
+    TMP="$(mktemp)"
+    fetch_artifact gaze-overlay "$TMP"
+    install -Dm755 "$TMP" "$OVERLAY_BIN"
+    rm -f "$TMP"
+    install -Dm644 "$REPO/gaze-overlay/gaze-overlay.service" "$OVERLAY_UNIT"
   fi
-  TMP="$(mktemp)"
-  fetch_artifact gaze-overlay "$TMP"
-  install -Dm755 "$TMP" "$OVERLAY_BIN"
-  rm -f "$TMP"
-  install -Dm644 "$REPO/gaze-overlay/gaze-overlay.service" "$OVERLAY_UNIT"
   systemctl --user daemon-reload
   systemctl --user enable gaze-overlay >/dev/null 2>&1 || true
   systemctl --user reset-failed gaze-overlay 2>/dev/null || true
   systemctl --user restart gaze-overlay 2>/dev/null ||
     echo "    (not started: no graphical session; starts with the next login)"
-  echo "    Installed $OVERLAY_BIN and the gaze-overlay user service"
+  if [ "$PACKAGED" = 1 ]; then
+    echo "    Enabled the packaged gaze-overlay user service"
+  else
+    echo "    Installed $OVERLAY_BIN and the gaze-overlay user service"
+  fi
   # The overlay follows the gazed journal.
   id -nG | grep -qwE 'wheel|systemd-journal|adm' ||
     echo "    WARNING: no journal access; add yourself to systemd-journal and log in again"

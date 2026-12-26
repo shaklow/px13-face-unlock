@@ -1,0 +1,2 @@
+# Gaze's RGB loopback node: root:video 0660 without the seat uaccess ACL.
+KERNEL=="video42", SUBSYSTEM=="video4linux", TAG-="uaccess", OWNER="root", GROUP="video", MODE="0660"

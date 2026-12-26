@@ -1,0 +1,34 @@
+# Maintainer: Erenche <121038637+shaklow@users.noreply.github.com>
+pkgname=pad2pro-face-unlock
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Face unlock for the OnePlus Pad 2 Pro (braun camera -> v4l2loopback -> Gaze)'
+arch=('aarch64')
+url='https://github.com/shaklow/px13-face-unlock'
+license=('CC0-1.0')
+depends=(
+  'gaze-bridge'
+  'gaze-overlay'
+  'v4l2loopback-erhai-testing'
+  'gaze'
+)
+optdepends=('noctalia: lock screen empty-password integration')
+options=('!debug' '!strip')
+source=("px13-face-unlock-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  local src="$srcdir/px13-face-unlock-$pkgver"
+  install -Dm755 "$src/install.sh" "$pkgdir/usr/share/pad2pro-face-unlock/install.sh"
+  install -Dm755 "$src/packaging/pad2pro-face-unlock/pad2pro-face-setup" \
+    "$pkgdir/usr/bin/pad2pro-face-setup"
+  install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+post_install() {
+  cat <<'EOF'
+Run 'pad2pro-face-setup' as your regular user (once), then enroll your face:
+  pad2pro-face-setup
+  gaze add-face default
+EOF
+}
