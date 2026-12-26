@@ -1,263 +1,205 @@
-# PX13 face unlock
+# Face unlock for the OnePlus Pad 2 Pro (Erhai / Denial)
 
-Windows Hello-style face unlock on the ASUS ProArt PX13 (HN7306) under
-CachyOS/Arch with niri and Noctalia, using [Gaze](https://github.com/GunduLabs/gaze)
-with the built-in RGB **and** IR cameras, optionally on the Ryzen AI NPU. Adds
-a Face ID-style overlay that shows while Gaze is scanning.
+Windows Hello-style face unlock on the OnePlus Pad 2 Pro running Arch Linux
+ARM (Erhai / Denial, Umbriel + Noctalia) with
+[Gaze](https://github.com/GunduLabs/gaze). The front camera is driven by
+**braun**, the Denial/Erhai camera service; this repo relays braun's preview
+into a `v4l2loopback` device that Gaze can capture. Adds a Face ID-style
+overlay that shows while Gaze is scanning.
+
+Adapted from [dmicheel/px13-face-unlock](https://github.com/dmicheel/px13-face-unlock)
+(ASUS ProArt PX13): the PX13's USB RGB+IR webcam, niri/greeter integration
+and Ryzen AI NPU setup are replaced by this tablet's camera stack.
 
 | Where | How |
 |---|---|
-| `sudo`, polkit prompts | automatic |
+| `sudo`, polkit prompts | automatic (confirmation enabled for elevation) |
 | Noctalia lock screen | press **Enter** on the empty password box |
-| noctalia-greeter (after logout) | press **Enter** on the empty password box |
 | TTY console login | automatic after entering the user name |
-| Boot | unchanged (LUKS passphrase, greetd autologin) |
+| Camera app | keeps working: the bridge yields when braun is busy |
 
 The password keeps working everywhere as fallback (`pam_gaze.so` is
 `sufficient`, placed before the normal stack).
 
-Tested with kernel 7.3.0-cachyos, gaze 0.3.10, noctalia 5.3.0,
-noctalia-greeter 1.7.0, Ryzen AI SDK 1.8.0 and xrt 2.21.75.
+## How it works
+
+- **braun** (`org.braun.Camera1`) owns the Qualcomm cameras: it reads raw
+  Bayer frames from `qcom-camss` and renders upright BGRA previews.
+- **`gaze-bridge`** connects to braun, opens the front camera
+  (`smartsens-cs-0010`, 816x612 preview) and writes its BGRA frames into
+  `/dev/video42` (a `v4l2loopback` node, `V4L2_PIX_FMT_ABGR32`).
+  - It only opens the camera while something has `/dev/video42` open (Gaze
+    opens it per authentication attempt), so the sensor is not streaming all
+    the time.
+  - braun lets the newest client take the camera. If the Denial Camera app
+    opens the camera while Gaze is waiting, the bridge closes and waits until
+    braun is idle again instead of stealing the camera back.
+- **Gaze** (`gaze` package from the Erhai repo, 0.7+) is configured for
+  **RGB only** (this tablet has no IR camera):
+  - `cameras.rgb = "/dev/video42"`, `cameras.ir = ""`,
+  - `cameras.allow_nonphysical_rgb = true` (v4l2loopback is a virtual node;
+    Gaze's opt-in for a trusted bridge; the udev rule sets root:video 0660
+    and drops the seat's uaccess ACL so no `allow_untrusted_rgb_writers` is
+    needed),
+  - `security.level = "high"` (ResNet50 + SCRFD-10G, threshold 0.5;
+    liveness is Gaze's MiniFASNet model, since there is no IR anti-spoofing),
+  - `storage.encrypt_templates = false` (no TPM on this tablet; Gaze fails
+    closed with `true`),
+  - CPU inference (`execution_provider = "cpu"`, no NPU).
+- **PAM** (`/etc/pam.d/login`): `pam_faillock preauth` and `pam_gaze` after
+  `pam_nologin`; `sudo` and `polkit-1` are set up by the `gaze` package.
+- **Empty-password submit** (`allow_empty_password = true` in
+  `~/.config/noctalia/config.toml` `[lockscreen]`): Noctalia's lock screen
+  only runs PAM after the password box is submitted, so Enter on an empty box
+  starts the face check.
+- **Overlay** (`gaze-overlay/`, Rust + GTK4 layer shell): a small HUD that
+  follows the `gazed` journal; skipped on the lock screen, click-through.
+
+## Build (GitHub Actions)
+
+The repo is built on GitHub's native arm64 runners (`ubuntu-24.04-arm` in an
+Arch Linux ARM container) by `.github/workflows/build.yml`:
+
+- `gaze-bridge` (Rust, aarch64)
+- `gaze-overlay` (Rust + GTK4 + gtk4-layer-shell, aarch64)
+- `v4l2loopback.ko` built against `linux-erhai-testing-headers` from the
+  `myarchrepo-erhai-testing` repo (currently kernel
+  `7.4.0-perpetua-erhai-testing-1`)
+
+Every push to `main` and every manual `workflow_dispatch` uploads a workflow
+artifact and refreshes the prerelease `ci-latest` with:
+
+- `gaze-bridge`
+- `gaze-overlay`
+- `v4l2loopback-<kernel release>.ko`
+- `SHA256SUMS`
+
+When the running kernel changes, the module artifact name changes with it;
+re-run the workflow (it builds against the latest testing headers).
 
 ## Install
 
+Prerequisites on the tablet:
+
+- Arch Linux ARM with `braun.service` active (package `braun`)
+- `gaze` 0.7+ installed (`sudo pacman -S gaze`)
+- `noctalia` (optional; skipped if absent)
+
 ```sh
-bash install.sh                  # --no-greeter / --no-overlay skip those parts
+bash install.sh                  # downloads ci-latest artifacts; --from DIR uses local files
 gaze add-face default            # enroll; run in a real terminal (TUI)
 ```
 
-Runs as a regular user (asks for sudo) and is idempotent. It needs an AUR
-helper (`paru` or `yay`) for `gaze-bin`, and Rust for the overlay
-(`pacman -S rustup && rustup default stable`). Without Noctalia or
-noctalia-greeter installed, those steps are skipped.
-
-To keep `sudo` free of face auth, create `/etc/gaze/pam-sudo.optout` **before**
-installing.
+`install.sh` runs as a regular user (asks for sudo) and is idempotent. Use
+`--from dist/` to install artifacts downloaded from the Actions run or
+`gh release download ci-latest -R shaklow/px13-face-unlock -D dist`.
+`--no-overlay` skips the overlay.
 
 ## What it installs
 
-- **Gaze** (`gaze-bin` from the AUR, *not* `gaze`, an unrelated file
-  watcher) and the `gazed` daemon. The package itself adds `pam_gaze` to
-  `sudo` and `polkit-1`.
-- **`gazed` drop-in** (`/etc/systemd/system/gazed.service.d/orc.conf`):
-  `ORC_CODE=backup`. GStreamer's ORC JIT runs its code from a temp file
-  (`/tmp/orcexec.*`) it deletes right away; `checkservices`, which
-  cachy-update runs after every upgrade, counts that as an outdated library
-  and offers to restart `gazed` every time. With this, ORC uses its C
-  fallbacks: plain C instead of JIT code, slower but fine for camera frames.
-- **Gaze config** (`/etc/gaze/config.toml`):
-  - both cameras by the webcam's USB ID (`usb:3277:0059`): Gaze resolves the
-    color and IR nodes (`/dev/video0`, `/dev/video2`) itself, which survives
-    external cameras renumbering `/dev/videoN` and needs no PipeWire session
-    (greeter, TTY),
-  - `emitter_enabled = false` and `dark_luma_threshold = 20`: the IR emitter
-    works out of the box (no `linux-enable-ir-emitter`) and lights every
-    other frame; the dark frames are skipped,
-  - `parallel_capture = "auto"`: RGB and IR are captured at the same time,
-  - `level = "high"`: ResNet50 + SCRFD-10G, threshold 0.5, and RGB **and** IR
-    must both match (IR alone when the RGB image is too dark),
-  - `encrypt_templates = true` if a TPM is present: face templates are
-    sealed with the TPM. If the TPM becomes unusable, `gazed` refuses to start
-    (passwords still work).
-- **PAM** (`/etc/pam.d/login`, `/etc/pam.d/greetd`): `pam_faillock preauth`
-  and `pam_gaze` after `pam_nologin`, the same lines the package uses for
-  `sudo`. Noctalia's lock screen authenticates against the hard-coded service
-  `login`, so this also covers TTY logins.
-- **Empty-password submit** (`allow_empty_password = true` in
-  `~/.config/noctalia/config.toml` `[lockscreen]` and
-  `/var/lib/noctalia-greeter/greeter.toml` `[auth]`): both only run PAM after
-  the password box is submitted, so Enter on an empty box starts the face
-  check.
-- **Overlay** (`gaze-overlay/`, Rust + GTK4 layer shell, installed to
-  `~/.local/bin` with a `gaze-overlay` user service): a small HUD at the bottom
-  of the focused screen, with a scan line while scanning, then a green check
-  or a red shake. It is click-through and never takes focus. `gazed` sends
-  progress signals only to the client that started the scan, so the overlay
-  follows the `gazed` journal (needs journal access, e.g. the `wheel` group).
-  It is skipped on the lock screen and greeter: niri draws nothing above a
-  session lock. Preview: `gaze-overlay --demo`.
-
-Templates are tied to the recognizer model: after changing `level`,
-re-enroll (`gaze remove-face default && gaze add-face default`), otherwise
-nothing matches. Add captures later with `gaze refine-face default`.
-
-## NPU acceleration (optional)
-
-Runs detector, recognizer and liveness on the NPU (`amdxdna`,
-`/dev/accel/accel0`) through AMD's Ryzen AI SDK (Gaze's `vitis` provider).
-Unlock time stays about the same (~1 s; ResNet50 ~30 ms on the NPU vs ~15 ms
-on the CPU); the gain is offloading the CPU. Needs ~25 GB in `/opt/ryzen-ai`.
-
-Download `ryzen_ai-1.8.0.tgz` (the **installer**, not the driver zip) from
-AMD's Ryzen AI Software page on account.amd.com (AMD account and EULA
-required; see AMD's [Linux install guide](https://ryzenai.docs.amd.com/en/latest/linux.html)), then:
-
-```sh
-bash npu/install-sdk.sh ~/Downloads/ryzen_ai-1.8.0.tgz
-journalctl -u gazed -f | grep -m1 'Models & user DB loaded'   # first start: ~8 min
-```
-
-The first start compiles all models for the NPU: about 8 minutes without
-face auth (passwords work). The result is cached in
-`/var/cache/gaze/inference/vitis/`; later starts take ~3 s, also after kernel
-updates. Only a change to Gaze, the SDK, XRT or the NPU firmware recompiles
-(see below).
-
-`npu/install-sdk.sh` passes `-a yes` to AMD's installer, which accepts AMD's
-EULAs. It:
-
-- installs `xrt`, `xrt-plugin-amdxdna` (Arch's XRT is enough), `patchelf`,
-  `uv`, and an unlimited memlock limit (`/etc/security/limits.d/99-amdxdna.conf`,
-  for `xrt-smi` after the next login),
-- installs the SDK into `/opt/ryzen-ai/venv` with a standalone Python 3.12
-  from `uv` (gazed can't see `/home`). AMD's installer ends with `dpkg` errors
-  for `linux-libc-dev` and `zip`; they don't matter on Arch,
-- clears the executable-stack flag on two SDK libraries (glibc >= 2.41
-  refuses them) and links `libncurses.so.6` to Arch's `libncursesw.so.6`,
-- runs `npu/use-npu.sh`.
-
-`npu/use-npu.sh` (re-runs itself with sudo, idempotent):
-
-- makes `/opt/ryzen-ai` root-owned and not writable by others (Gaze requires it),
-- registers the SDK in `/usr/lib/gaze/runtimes/vitis/`: `libonnxruntime.so`
-  plus the provider libraries, and a `library-path` with the SDK, peano,
-  compat and Python library directories,
-- writes the `gazed` drop-in `/etc/systemd/system/gazed.service.d/vitis.conf`:
-  - `WorkingDirectory=/var/cache/gaze`: the NPU compiler needs a writable
-    working directory, otherwise it aborts the daemon,
-  - `LD_PRELOAD=/usr/lib/libxrt_coreutil.so.2`: the SDK bundles an older,
-    incompatible copy,
-  - `XILINX_XRT`, `XILINX_VITIS`, `XILINX_VITIS_AIETOOLS`, `PATH`,
-    `LimitMEMLOCK=infinity`,
-  - `BindReadOnlyPaths=…/vitis/osrelease:/proc/sys/kernel/osrelease`: Gaze
-    hashes the kernel version into the cache key, so every kernel update
-    would recompile. gazed sees the kernel version from the first run instead
-    (`uname -r` is unaffected); the compiled NPU binaries don't depend on the
-    kernel,
-  - `ExecStartPre=-+/usr/local/libexec/gaze-npu-cache-check`
-    (`npu/cache-check.sh`): records what Gaze's cache key misses (the `gazed`
-    binary, the SDK's compiler, XRT, the running NPU firmware) in
-    `…/vitis/compiled-with`. When any of it changes, e.g. on a `gaze-bin`
-    update, it logs the change, drops the cache and re-pins the kernel
-    version, so gazed recompiles. It also deletes caches of older kernels/SDKs,
-- sets `execution_provider = "vitis"`, `device = "npu"` and restarts gazed.
-
-Switching:
-
-```sh
-sh npu/use-cpu.sh                # back to the CPU; registration stays
-sh npu/use-npu.sh                # back to the NPU, no recompile
-sh npu/use-npu.sh --recompile    # force a recompile, re-pin to the running kernel
-sh npu/use-cpu.sh --unregister   # also remove the registration and the drop-in
-```
-
-`gaze doctor --benchmark` times out with the NPU runtime: it builds its own
-sessions, which compiles in the CLI process. Use the journal instead.
+- `/usr/lib/modules/<kernel>/extra/v4l2loopback.ko`, `depmod` index,
+  `/etc/modprobe.d/gaze-v4l2loopback.conf`
+  (`video_nr=42 card_label="gaze-rgb"`, `exclusive_caps` left off so the node
+  can be opened before the first frame), `/etc/modules-load.d/`.
+- `/etc/udev/rules.d/71-gaze-rgb.rules`: `video42` is root:video 0660 without
+  the `uaccess` ACL.
+- `/usr/libexec/gaze-bridge` and `/etc/systemd/system/gaze-bridge.service`
+  (root; connects to `org.braun` on the system bus).
+- Gaze config updates in `/etc/gaze/config.toml` (see above).
+- `pam_gaze` in `/etc/pam.d/login`, `allow_empty_password = true` in the
+  Noctalia config.
+- `gaze-overlay` in `~/.local/bin` with the user service.
 
 ## Verify
 
 ```sh
-gaze doctor                      # expect 0 errors
-sudo -k; sudo true               # should pass without a password prompt
-journalctl -u gazed -f           # "Face auth requested service=..." per attempt
-
-# NPU: four sessions (detector, recognizer ×2, liveness), no "Accelerator setup failed"
-journalctl -u gazed -b | grep -E 'Loaded accelerated|Accelerator setup failed'
+gaze doctor                       # expect 0 errors
+systemctl status gaze-bridge      # active; "opened smartsens-cs-0010 ..." in journal when Gaze scans
+sudo -k; sudo true                # should pass without a password prompt
+journalctl -u gazed -f            # "Face auth requested service=..." per attempt
 ```
 
-The IR camera in a live view (flickers: lit and dark frames):
+Bridge diagnostics (works without root or the kernel module):
 
 ```sh
-ffplay -f v4l2 -input_format gray -video_size 640x400 /dev/video2
-```
-
-Match scores and liveness per frame are logged at debug level:
-
-```sh
-printf '[Service]\nEnvironment=RUST_LOG=info,gazed=debug\n' | sudo tee /etc/systemd/system/gazed.service.d/debug.conf
-sudo systemctl daemon-reload && sudo systemctl restart gazed
-# ... test, then remove debug.conf again and restart
+/usr/libexec/gaze-bridge --probe  # connects to braun, prints 5 frame sizes/luma
 ```
 
 ## Troubleshooting
 
-- **Nothing matches after changing `level`** — re-enroll (see above).
-- **No overlay** — `journalctl --user -u gaze-overlay`; your user needs
-  journal access (`wheel` or `systemd-journal`). Not shown on the lock screen
-  and greeter by design.
-- **`gaze doctor` errors on `/etc/pam.d/greetd` permissions** — it must be
-  root-owned; re-run `bash install.sh`.
-- **`vitis is configured but not registered`** or **`Failed to load library
-  .../libonnxruntime_providers_shared.so`** — re-run `sh npu/use-npu.sh`.
-- **`libpeano-lib.so...` / `libncurses.so.6: cannot open shared object`**,
-  **`cannot enable executable stack`** — re-run `bash npu/install-sdk.sh`
-  (e.g. after reinstalling the SDK).
-- **`undefined symbol: xrt_core::smi::get_option_options`** — the SDK's
-  bundled `libxrt_coreutil` was loaded; the drop-in's `LD_PRELOAD` is missing.
-- **`Failed to open ".../aie_unsupported_original_ops.json"` + daemon crash**
-  — the compiler ran with a read-only working directory; `WorkingDirectory`
-  is missing from the drop-in.
-- **`mmap(...) failed (err=-11)`** — memlock limit too low.
-- **No face detected on the NPU, or `Accelerator setup failed`/crash after an
-  update** — stale compiled models: `sh npu/use-npu.sh --recompile`. The
-  cache check logs its decisions: `journalctl -u gazed | grep 'NPU model cache'`.
-- **cachy-update lists `gazed` as needing a restart after every upgrade** —
-  the ORC drop-in is missing; re-run `bash install.sh`. Check with
-  `sudo grep -F '(deleted)' /proc/$(systemctl show -p MainPID --value gazed)/maps`.
-- **Face auth stops matching on the NPU** — check scores with debug logging;
-  fall back with `sh npu/use-cpu.sh`.
+- **`gaze doctor` says the RGB camera is missing / cannot open `/dev/video42`**
+  — check `systemctl status gaze-bridge`, `journalctl -u gaze-bridge -n 50`,
+  `ls -l /dev/video42`, and `sudo dmesg | grep v4l2loopback`. The module
+  vermagic must equal `uname -r`; re-run the workflow after kernel updates.
+- **Gaze refuses the node as writable by unprivileged users** — the udev rule
+  or `setfacl -b /dev/video42` did not apply; re-run `bash install.sh` (the
+  bridge also drops the ACL at startup as root).
+- **Face auth times out while the Camera app is open** — expected: the
+  bridge yields the camera to braun's newest client (the Camera app) and
+  resumes when it closes.
+- **No overlay** — `journalctl --user -u gaze-overlay`; the user needs journal
+  access (`wheel` or `systemd-journal`).
+- **Nothing matches after changing `level`** — re-enroll:
+  `gaze remove-face default && gaze add-face default`.
 
 ## Known limitations
 
-- **Empty Enter + failed face = faillock strike.** On the lock screen and
-  greeter, a failed face check passes an empty password to `pam_unix`, which
-  counts toward `pam_faillock` (default: 3 failures / 15 min). Type the
-  password instead of pressing Enter repeatedly.
-- **Lid closed** (`abort_if_lid_closed = true`): face auth is skipped when
-  docked with the lid shut.
-- **GNOME Keyring after a greeter face login** isn't unlocked (no password is
-  supplied). Fix if needed: `unlock_gnome_keyring = true`,
-  `sudo gaze keyring`, and `pam_gnome_keyring.so use_authtok` on greetd's
-  auth keyring line.
+- **No IR camera.** Authentication is RGB only with Gaze's liveness model;
+  there is no IR anti-spoofing and no dark-room unlock. Keep `liveness.enabled
+  = true`.
+- **Virtual RGB node.** `allow_nonphysical_rgb = true` trusts `/dev/video42`;
+  anyone able to write that node can feed recorded frames. The installer keeps
+  it root:video 0660 without an ACL, and the bridge runs as root.
+- **Camera sharing.** braun allows one streaming client at a time. Starting
+  the Camera app interrupts an in-progress face scan; the scan resumes after
+  the app closes (within Gaze's capture timeout), otherwise fall back to the
+  password.
+- **Empty Enter + failed face = faillock strike.** A failed face check on the
+  lock screen submits an empty password to `pam_unix`, which counts toward
+  `pam_faillock` (default 3 failures / 15 min).
+- **No TPM.** Face templates are stored unencrypted under `/var/lib/gaze`.
+- **No NPU.** Inference runs on the CPU.
 
 ## Uninstall
 
 ```sh
-bash install.sh uninstall        # PAM lines, empty-password submit, overlay, NPU registration
-paru -Rns gaze-bin               # Gaze itself; also cleans sudo and polkit-1
+bash install.sh uninstall        # bridge, module, udev rule, PAM login, noctalia, overlay
+sudo pacman -Rns gaze            # Gaze itself; also cleans sudo and polkit-1
 ```
 
-NPU runtime: `sudo rm -rf /opt/ryzen-ai /etc/security/limits.d/99-amdxdna.conf`
-and `sudo pacman -Rns xrt-plugin-amdxdna xrt`.
+The biometric keys written to `/etc/gaze/config.toml` (`rgb`, `ir`,
+`allow_nonphysical_rgb`, `encrypt_templates`, `level`) are left in place;
+reset them with `gaze config` or edit the file if you keep Gaze for another
+camera.
 
 ## Layout
 
 ```text
-install.sh               Gaze, config, PAM, lock screen/greeter, overlay (uninstall too)
-npu/install-sdk.sh       XRT, Ryzen AI SDK in /opt/ryzen-ai, Arch fixes, then use-npu.sh
-npu/use-npu.sh           register the SDK with Gaze, gazed drop-in, switch to the NPU
-npu/use-cpu.sh           switch back to the CPU (--unregister removes the NPU setup)
-npu/cache-check.sh       gazed ExecStartPre: recompile when Gaze/SDK/XRT/NPU firmware change
+install.sh               module, bridge, Gaze config, PAM, lock screen, overlay (uninstall too)
+gaze-bridge/             braun (org.braun.Camera1) -> v4l2loopback relay (Rust)
 gaze-overlay/            Face ID-style overlay (Rust, GTK4) and its user service
+.github/workflows/       arm64 CI: builds bridge, overlay and v4l2loopback module, publishes ci-latest
 ```
 
 ## Credits
 
+- **dmicheel** — [px13-face-unlock](https://github.com/dmicheel/px13-face-unlock),
+  the original PX13 setup and overlay
 - **Gundu Labs** — [Gaze](https://github.com/GunduLabs/gaze)
-  ([docs](https://gaze.gundulabs.com): configuration, greetd, acceleration guides)
-- **Noctalia** — [lock screen](https://github.com/noctalia-dev/noctalia) and
-  [greeter](https://github.com/noctalia-dev/noctalia-greeter)
-  (biometric UX: [noctalia-greeter#90](https://github.com/noctalia-dev/noctalia-greeter/issues/90))
-- **AMD** — [Ryzen AI Software](https://ryzenai.docs.amd.com/en/latest/linux.html),
-  `amdxdna` driver and XRT
+  ([docs](https://gaze.gundulabs.com): configuration, cameras, troubleshooting)
+- **Denial / phonewave** — `braun` camera service (its `proto.rs` is MIT;
+  `gaze-bridge` adapts its client protocol)
+- **umlaeute** — [v4l2loopback](https://github.com/umlaeute/v4l2loopback)
+- **Noctalia** — [lock screen](https://github.com/noctalia-dev/noctalia)
 
 ## License
 
-Guide and scripts: CC0. Overlay: MIT, text in `gaze-overlay/LICENSE`. Gaze and
-the Ryzen AI SDK are not included. Details in `LICENSE`.
+Guide and scripts: CC0. Overlay: MIT, text in `gaze-overlay/LICENSE`.
+`gaze-bridge`: MIT. Gaze and v4l2loopback are not included. Details in
+`LICENSE`.
 
 ## AI notice
 
-Parts of this repository (scripts, overlay, and this README) were written or
-revised with assistance from an AI coding tool, validated by hands-on testing
-on the PX13. Review before use on other hardware.
+Parts of this repository (scripts, bridge, and this README) were written or
+revised with assistance from an AI coding tool. Review before use on other
+hardware.

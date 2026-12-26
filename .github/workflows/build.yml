@@ -1,0 +1,116 @@
+name: Build ARM64 artifacts
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build gaze-bridge, gaze-overlay and v4l2loopback (aarch64)
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: menci/archlinuxarm:base-devel
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare Arch Linux ARM build environment
+        run: |
+          sed -i 's/^CheckSpace/#CheckSpace/' /etc/pacman.conf
+          sed -i 's/^#DisableSandbox/DisableSandbox/' /etc/pacman.conf
+          pacman-key --init
+          pacman-key --populate
+          pacman -Syu --noconfirm
+          cat >> /etc/pacman.conf <<'EOF'
+
+          [myarchrepo-erhai-testing]
+          SigLevel = Never
+          Server = https://repo.erenche.one/testing/$arch
+          Server = https://github.com/shaklow/my-arch-repo/releases/download/packages-erhai-testing-aarch64
+          EOF
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm --needed \
+            git rust pkgconf gtk4 gtk4-layer-shell \
+            linux-erhai-testing-headers zstd github-cli
+          rustc --version
+          cargo --version
+
+      - name: Build gaze-bridge
+        run: |
+          cargo build --release --manifest-path gaze-bridge/Cargo.toml
+
+      - name: Build gaze-overlay
+        run: |
+          cargo build --release --locked --manifest-path gaze-overlay/Cargo.toml
+
+      - name: Build v4l2loopback module for erhai-testing
+        run: |
+          set -euo pipefail
+          HDRS=$(pacman -Ql linux-erhai-testing-headers | awk '$2 ~ /\/build\/include\/config\/kernel\.release$/ {print $2; exit}')
+          KREL=$(cat "$HDRS")
+          echo "Kernel release: $KREL"
+          BUILD_DIR="/usr/lib/modules/$KREL/build"
+          test -f "$BUILD_DIR/Makefile"
+          test -f "$BUILD_DIR/Module.symvers"
+          echo "KREL=$KREL" >> "$GITHUB_ENV"
+
+          git clone https://github.com/umlaeute/v4l2loopback.git /tmp/v4l2loopback
+          git -C /tmp/v4l2loopback checkout 10231486c47a264f850f148051bc23325034bcb7
+          make -C "$BUILD_DIR" M=/tmp/v4l2loopback modules
+
+          KO=$(find /tmp/v4l2loopback -maxdepth 1 -name 'v4l2loopback.ko*' | head -n1)
+          test -n "$KO"
+          if [[ "$KO" == *.zst ]]; then
+            zstd -d -f "$KO" -o /tmp/v4l2loopback.ko
+            KO=/tmp/v4l2loopback.ko
+          fi
+          modinfo -F vermagic "$KO"
+          mkdir -p dist
+          cp "$KO" "dist/v4l2loopback-$KREL.ko"
+
+      - name: Stage artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp gaze-bridge/target/release/gaze-bridge dist/gaze-bridge
+          cp gaze-overlay/target/release/gaze-overlay dist/gaze-overlay
+          file dist/gaze-bridge dist/gaze-overlay "dist/v4l2loopback-$KREL.ko"
+          (cd dist && sha256sum gaze-bridge gaze-overlay "v4l2loopback-$KREL.ko" > SHA256SUMS)
+          ls -la dist
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gaze-pad2pro-aarch64
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish rolling CI release
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view ci-latest >/dev/null 2>&1; then
+            gh release upload ci-latest dist/* --clobber
+          else
+            gh release create ci-latest --prerelease \
+              --title "CI latest (aarch64)" \
+              --notes "Rolling build from main (kernel $KREL)" \
+              dist/*
+          fi

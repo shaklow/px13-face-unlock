@@ -1,0 +1,16 @@
+[package]
+name = "gaze-bridge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Relay braun camera previews to a v4l2loopback node for Gaze"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+zbus = "5.18"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1

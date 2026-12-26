@@ -1,37 +1,50 @@
 #!/usr/bin/env bash
-# ProArt PX13 face unlock with Gaze (RGB + IR camera).
+# Face unlock for the OnePlus Pad 2 Pro (Erhai / Denial / Arch Linux ARM)
+# with Gaze: braun's front camera is relayed through v4l2loopback.
 # Run as a regular user; requests sudo when required.
-#   bash install.sh [--no-greeter] [--no-overlay]
+#   bash install.sh [--no-overlay] [--from DIR]
 #   bash install.sh uninstall
 #
-# Installs gaze-bin, points it at the PX13 webcam, adds face auth to the
-# Noctalia lock screen, noctalia-greeter and TTY login (sudo and polkit come
-# with the package) and installs the Face ID-style overlay. Idempotent.
-# NPU acceleration is separate: npu/install-sdk.sh.
+# Installs the v4l2loopback module and bridge, points Gaze at the loopback
+# node (RGB only, no IR camera on this tablet), adds face auth to the
+# Noctalia lock screen and TTY login (sudo and polkit come with the gaze
+# package) and installs the Face ID-style overlay. Idempotent.
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CAMERA=3277:0059
+RELEASE_TAG="${RELEASE_TAG:-ci-latest}"
+RELEASE_URL="https://github.com/shaklow/px13-face-unlock/releases/download/$RELEASE_TAG"
+DIST_DIR="${DIST_DIR:-}"
+KREL="$(uname -r)"
+VIDEO_NR=42
+CAMERA_DEVICE="/dev/video$VIDEO_NR"
+BRIDGE_BIN=/usr/libexec/gaze-bridge
+BRIDGE_UNIT=/etc/systemd/system/gaze-bridge.service
+MODPROBE_CONF=/etc/modprobe.d/gaze-v4l2loopback.conf
+MODULES_LOAD_CONF=/etc/modules-load.d/gaze-v4l2loopback.conf
+UDEV_RULE=/etc/udev/rules.d/71-gaze-rgb.rules
+MODULE_DEST="/usr/lib/modules/$KREL/extra/v4l2loopback.ko"
 GAZE_CONFIG=/etc/gaze/config.toml
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 NOCTALIA_CONFIG="$CONFIG_HOME/noctalia/config.toml"
-GREETER_CONFIG=/var/lib/noctalia-greeter/greeter.toml
 OVERLAY_BIN="$HOME/.local/bin/gaze-overlay"
 OVERLAY_UNIT="$CONFIG_HOME/systemd/user/gaze-overlay.service"
-ORC_DROPIN=/etc/systemd/system/gazed.service.d/orc.conf
-# Same lines gaze-bin puts into sudo and polkit-1, inserted after pam_nologin.
+# Same lines gaze's package puts into sudo and polkit-1, inserted after pam_nologin.
 PAM_FAILLOCK='-auth       requisite     pam_faillock.so preauth'
 PAM_GAZE='auth        sufficient    pam_gaze.so'
 
-ACTION=install GREETER=1 OVERLAY=1 CHANGED=0
-for arg in "$@"; do
-  case "$arg" in
+ACTION=install OVERLAY=1 CHANGED=0
+while [ $# -gt 0 ]; do
+  case "$1" in
     uninstall) ACTION=uninstall ;;
-    --no-greeter) GREETER=0 ;;
     --no-overlay) OVERLAY=0 ;;
-    *) echo "usage: bash install.sh [--no-greeter] [--no-overlay] | uninstall" >&2; exit 2 ;;
+    --from) shift; DIST_DIR="${1:-}"; [ -n "$DIST_DIR" ] || { echo "--from needs a directory" >&2; exit 2; } ;;
+    --from=*) DIST_DIR="${1#--from=}" ;;
+    -h|--help) echo "usage: bash install.sh [--no-overlay] [--from DIR] | uninstall"; exit 0 ;;
+    *) echo "usage: bash install.sh [--no-overlay] [--from DIR] | uninstall" >&2; exit 2 ;;
   esac
+  shift
 done
 if [ "$(id -u)" -eq 0 ]; then
   echo "Error: run as your regular user (the overlay and Noctalia config are per user)." >&2
@@ -40,7 +53,7 @@ fi
 
 # Prints FILE with KEY = VALUE in [SECTION]: replaces the key's first
 # uncommented assignment there, else adds it below the section header, else
-# appends the section. Reads the file twice (first pass: does the key exist).
+# appends the section. Reads the file twice (first pass: does the key exist?).
 # shellcheck disable=SC2016
 TOML_SET='
   BEGIN { keyre = "^[[:space:]]*" key "[[:space:]]*=" }
@@ -53,7 +66,6 @@ TOML_SET='
   END { if (!seen) printf "%s[%s]\n%s = %s\n", (NR ? "\n" : ""), sec, key, val }'
 
 # toml_set FILE SECTION KEY VALUE [sudo] -- sets CHANGED=1 if the file changed.
-# cp onto the existing file keeps its owner and mode.
 toml_set() {
   local file=$1 sec=$2 key=$3 val=$4 run=${5:-} tmp
   tmp="$(mktemp)"
@@ -69,6 +81,25 @@ toml_get() {  # FILE SECTION KEY -- prints the raw value
   sudo awk -v sec="$2" -v key="$3" '
     /^[[:space:]]*\[/ { insec = ($0 ~ "^[[:space:]]*\\[" sec "\\]") }
     insec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$1"
+}
+
+# fetch_artifact NAME DEST -- copies from the local build directory or
+# downloads the rolling CI release asset.
+fetch_artifact() {
+  local name=$1 dest=$2
+  if [ -n "$DIST_DIR" ] && [ -f "$DIST_DIR/$name" ]; then
+    cp "$DIST_DIR/$name" "$dest"
+  elif [ -f "$REPO/dist/$name" ]; then
+    cp "$REPO/dist/$name" "$dest"
+  elif [ -f "$REPO/$name" ]; then
+    cp "$REPO/$name" "$dest"
+  else
+    curl -fsSL "$RELEASE_URL/$name" -o "$dest" || {
+      echo "Error: cannot download $RELEASE_URL/$name" >&2
+      echo "       Run the 'Build ARM64 artifacts' workflow or pass --from DIR." >&2
+      exit 1
+    }
+  fi
 }
 
 pam_add() {
@@ -91,98 +122,150 @@ pam_remove() {
   echo "    $file: removed pam_gaze"
 }
 
-camera_present() {
-  local d
-  for d in /sys/bus/usb/devices/*; do
-    [ -f "$d/idVendor" ] || continue
-    [ "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = "$CAMERA" ] && return 0
-  done
-  return 1
-}
-
-greeter_installed() { [ -f /etc/pam.d/greetd ] && pacman -Q noctalia-greeter >/dev/null 2>&1; }
-
 if [ "$ACTION" = uninstall ]; then
-  echo "==> Removing face auth from the lock screen, greeter and TTY login (requires sudo)"
+  echo "==> Removing the bridge, module and udev rule (requires sudo)"
+  sudo systemctl disable --now gaze-bridge 2>/dev/null || true
+  sudo rm -f "$BRIDGE_UNIT" "$BRIDGE_BIN" "$UDEV_RULE" "$MODPROBE_CONF" "$MODULES_LOAD_CONF"
+  sudo systemctl daemon-reload 2>/dev/null || true
+  sudo udevadm control --reload-rules 2>/dev/null || true
+  if [ -e "$MODULE_DEST" ] || [ -e "$MODULE_DEST.zst" ]; then
+    sudo rm -f "$MODULE_DEST" "$MODULE_DEST.zst"
+    sudo depmod -a "$KREL" 2>/dev/null || true
+  fi
+  sudo modprobe -r v4l2loopback 2>/dev/null || true
+
+  echo "==> Removing face auth from the lock screen and TTY login (requires sudo)"
   pam_remove /etc/pam.d/login
-  pam_remove /etc/pam.d/greetd
   if [ -f "$NOCTALIA_CONFIG" ]; then
+    CHANGED=0
     toml_set "$NOCTALIA_CONFIG" lockscreen allow_empty_password false
     echo "    $NOCTALIA_CONFIG: allow_empty_password = false"
-  fi
-  if sudo test -f "$GREETER_CONFIG"; then
-    toml_set "$GREETER_CONFIG" auth allow_empty_password false sudo
-    echo "    $GREETER_CONFIG: allow_empty_password = false"
   fi
 
   echo "==> Removing the overlay"
   systemctl --user disable --now gaze-overlay 2>/dev/null || true
   rm -f "$OVERLAY_BIN" "$OVERLAY_UNIT"
-  systemctl --user daemon-reload
-
-  if [ -f "$ORC_DROPIN" ]; then
-    echo "==> Removing the gazed ORC drop-in (requires sudo)"
-    sudo rm -f "$ORC_DROPIN"
-    sudo systemctl daemon-reload
-    echo "    Removed $ORC_DROPIN"
-  fi
-
-  if [ -e /usr/lib/gaze/runtimes/vitis ]; then
-    echo "==> Switching Gaze back to the CPU (requires sudo)"
-    sh "$REPO/npu/use-cpu.sh" --unregister
-  fi
+  systemctl --user daemon-reload 2>/dev/null || true
 
   echo
   echo "==> Done. Gaze itself is still installed (sudo/polkit face auth, enrolled faces)."
-  echo "    Remove it with: paru -Rns gaze-bin   (also cleans sudo and polkit-1)"
-  echo "    NPU runtime (npu/install-sdk.sh): see README, 'Uninstall'."
+  echo "    Remove it with: sudo pacman -Rns gaze   (also cleans sudo and polkit-1)"
   exit 0
 fi
 
-echo "==> 1/6 Gaze package and daemon (requires sudo)"
-camera_present || {
-  echo "Error: webcam USB $CAMERA not found; this repo targets the PX13 (HN7306)." >&2
+echo "==> 0/6 Checks"
+[ "$(uname -m)" = aarch64 ] || { echo "Error: this fork targets the OnePlus Pad 2 Pro (aarch64)." >&2; exit 1; }
+command -v gaze >/dev/null || {
+  echo "Error: gaze is not installed. Install it first: sudo pacman -S gaze" >&2
   exit 1
 }
-if ! pacman -Q gaze-bin >/dev/null 2>&1; then
-  # Not "gaze": that AUR package is an unrelated file watcher.
-  if command -v paru >/dev/null; then paru -S --needed gaze-bin
-  elif command -v yay >/dev/null; then yay -S --needed gaze-bin
-  else echo "Error: install gaze-bin from the AUR first (no paru/yay found)." >&2; exit 1
-  fi
-fi
-# GStreamer's ORC JIT maps its code from a file it deletes right away, so
-# checkservices (cachy-update) flags gazed after every upgrade. Use ORC's C
-# fallbacks instead; the frames are small.
-ORC_CONF=$'[Service]\nEnvironment=ORC_CODE=backup'
-if [ "$(cat "$ORC_DROPIN" 2>/dev/null)" != "$ORC_CONF" ]; then
-  printf '%s\n' "$ORC_CONF" | sudo install -Dm644 /dev/stdin "$ORC_DROPIN"
-  sudo systemctl daemon-reload
-  sudo systemctl try-restart gazed
-  echo "    Wrote $ORC_DROPIN"
-fi
-sudo systemctl enable --now gazed
-echo "    $(pacman -Q gaze-bin), gazed $(systemctl is-active gazed)"
+command -v braun >/dev/null && [ -S /run/dbus/system_bus_socket ] || {
+  echo "Error: braun (the Denial camera service) is not installed." >&2
+  exit 1
+}
+systemctl is-active --quiet braun.service || sudo systemctl start braun.service
+[ -f "$GAZE_CONFIG" ] || { echo "Error: $GAZE_CONFIG is missing; reinstall the gaze package." >&2; exit 1; }
+echo "    gaze $(gaze --version 2>/dev/null | awk '{print $2}'), kernel $KREL"
 
-echo "==> 2/6 Cameras, security level, template encryption"
+echo "==> 1/6 v4l2loopback module and bridge (requires sudo)"
+if [ ! -e "$MODULE_DEST" ] && [ ! -e "$MODULE_DEST.zst" ]; then
+  TMP="$(mktemp)"
+  fetch_artifact "v4l2loopback-$KREL.ko" "$TMP"
+  if command -v modinfo >/dev/null; then
+    VM="$(modinfo -F vermagic "$TMP" 2>/dev/null | awk '{print $1}')"
+    [ "$VM" = "$KREL" ] || {
+      echo "Error: artifact v4l2loopback-$KREL.ko has vermagic '${VM:-unknown}', not '$KREL'." >&2
+      echo "       Re-run the CI workflow (it builds against the latest erhai-testing headers)." >&2
+      exit 1
+    }
+  fi
+  sudo install -Dm644 "$TMP" "$MODULE_DEST"
+  rm -f "$TMP"
+  sudo depmod -a "$KREL"
+  echo "    installed $MODULE_DEST"
+else
+  echo "    module already installed at $MODULE_DEST"
+fi
+printf '%s\n' "options v4l2loopback video_nr=$VIDEO_NR card_label=\"gaze-rgb\"" |
+  sudo install -Dm644 /dev/stdin "$MODPROBE_CONF"
+printf '%s\n' v4l2loopback |
+  sudo install -Dm644 /dev/stdin "$MODULES_LOAD_CONF"
+if [ -e /sys/module/v4l2loopback ] &&
+   [ "$(cat /sys/module/v4l2loopback/parameters/video_nr 2>/dev/null || true)" != "$VIDEO_NR" ]; then
+  sudo modprobe -r v4l2loopback 2>/dev/null || true
+fi
+if [ ! -e /sys/module/v4l2loopback ]; then
+  sudo modprobe v4l2loopback
+fi
+for _ in $(seq 1 20); do [ -e "$CAMERA_DEVICE" ] && break; sleep 0.1; done
+[ -e "$CAMERA_DEVICE" ] || {
+  echo "Error: $CAMERA_DEVICE did not appear after loading v4l2loopback." >&2
+  echo "       Check: sudo dmesg | tail; sudo modinfo v4l2loopback" >&2
+  exit 1
+}
+if command -v v4l2-ctl >/dev/null; then
+  DRIVER="$(v4l2-ctl -d "$CAMERA_DEVICE" --info 2>/dev/null | awk -F': ' '/Driver name/{print $2}')"
+  [ "$DRIVER" = "v4l2 loopback" ] || {
+    echo "Error: $CAMERA_DEVICE is not the v4l2loopback device (driver: ${DRIVER:-unknown})." >&2
+    exit 1
+  }
+fi
+cat <<EOF | sudo install -Dm644 /dev/stdin "$UDEV_RULE"
+# Gaze's RGB loopback node: root:video 0660 without the seat uaccess ACL.
+KERNEL=="video$VIDEO_NR", SUBSYSTEM=="video4linux", TAG-="uaccess", OWNER="root", GROUP="video", MODE="0660"
+EOF
+sudo udevadm control --reload-rules 2>/dev/null || true
+sudo udevadm trigger --action=change --sysname-match="video$VIDEO_NR" 2>/dev/null || true
+sudo chown root:video "$CAMERA_DEVICE"
+sudo chmod 0660 "$CAMERA_DEVICE"
+sudo setfacl -b "$CAMERA_DEVICE" 2>/dev/null || true
+
+TMP="$(mktemp)"
+fetch_artifact gaze-bridge "$TMP"
+sudo install -Dm755 "$TMP" "$BRIDGE_BIN"
+rm -f "$TMP"
+cat <<EOF | sudo install -Dm644 /dev/stdin "$BRIDGE_UNIT"
+[Unit]
+Description=Braun camera to V4L2 loopback bridge for Gaze
+After=dbus.service braun.service systemd-udevd.service
+Wants=braun.service
+
+[Service]
+ExecStartPre=-/usr/bin/modprobe v4l2loopback
+ExecStart=$BRIDGE_BIN --device $CAMERA_DEVICE
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now gaze-bridge
+sleep 1
+if ! systemctl is-active --quiet gaze-bridge; then
+  echo "    WARNING: gaze-bridge is not running:"
+  sudo journalctl -u gaze-bridge -n 10 --no-pager || true
+fi
+echo "    gaze-bridge $(systemctl is-active gaze-bridge 2>/dev/null || true), $CAMERA_DEVICE ready"
+
+echo "==> 2/6 Gaze daemon and configuration"
+sudo systemctl enable --now gazed
 CHANGED=0
 OLD_LEVEL="$(toml_get "$GAZE_CONFIG" security level)"
-FACES="$(gaze list-faces 2>/dev/null || true)"    # before a restart: gazed may be loading
-# Both nodes of the webcam (color and IR) by USB ID: survives /dev/videoN
-# renumbering and needs no PipeWire session (greeter, TTY).
-toml_set "$GAZE_CONFIG" cameras rgb "\"usb:$CAMERA\"" sudo
-toml_set "$GAZE_CONFIG" cameras ir "\"usb:$CAMERA\"" sudo
-# The IR emitter lights every other frame on its own; skip the dark ones.
+FACES="$(gaze list-faces 2>/dev/null || true)"
+# braun renders the front camera through the v4l2loopback node. There is no
+# IR camera: RGB only, with Gaze's liveness model as anti-spoofing.
+toml_set "$GAZE_CONFIG" cameras rgb "\"$CAMERA_DEVICE\"" sudo
+toml_set "$GAZE_CONFIG" cameras ir '""' sudo
+toml_set "$GAZE_CONFIG" cameras allow_nonphysical_rgb true sudo
 toml_set "$GAZE_CONFIG" cameras emitter_enabled false sudo
-toml_set "$GAZE_CONFIG" cameras dark_luma_threshold 20 sudo
-toml_set "$GAZE_CONFIG" cameras parallel_capture '"auto"' sudo
-# ResNet50 + SCRFD-10G, threshold 0.5; RGB and IR must both match.
+toml_set "$GAZE_CONFIG" cameras auto_rotate false sudo
 toml_set "$GAZE_CONFIG" security level '"high"' sudo
-if [ -e /dev/tpmrm0 ]; then
-  toml_set "$GAZE_CONFIG" storage encrypt_templates true sudo
-else
-  echo "    No TPM (/dev/tpmrm0): templates stay unencrypted"
-fi
+toml_set "$GAZE_CONFIG" inference execution_provider '"cpu"' sudo
+toml_set "$GAZE_CONFIG" inference device '"cpu"' sudo
+# No TPM on this tablet: encrypt_templates = true makes gazed fail closed.
+toml_set "$GAZE_CONFIG" storage encrypt_templates false sudo
+toml_set "$GAZE_CONFIG" auth abort_if_lid_closed false sudo
 if [ "$CHANGED" = 1 ]; then
   sudo systemctl restart gazed
   echo "    Updated $GAZE_CONFIG, restarted gazed"
@@ -213,33 +296,14 @@ else
   echo "    (skipped: noctalia not installed)"
 fi
 
-echo "==> 5/6 greetd / noctalia-greeter (requires sudo)"
-if [ "$GREETER" = 0 ]; then
-  echo "    (skipped: --no-greeter)"
-elif ! greeter_installed; then
-  echo "    (skipped: greetd PAM or noctalia-greeter not installed)"
-else
-  pam_add /etc/pam.d/greetd
-  sudo chown root:root /etc/pam.d/greetd    # gaze doctor errors if it is user-owned
-  sudo test -f "$GREETER_CONFIG" || sudo install -Dm644 -o greeter -g greeter /dev/null "$GREETER_CONFIG"
-  toml_set "$GREETER_CONFIG" auth allow_empty_password true sudo
-  sudo chown greeter:greeter "$GREETER_CONFIG"
-  echo "    $GREETER_CONFIG: allow_empty_password = true"
-fi
-
-echo "==> 6/6 Face ID-style overlay"
+echo "==> 5/6 Face ID-style overlay"
 if [ "$OVERLAY" = 0 ]; then
   echo "    (skipped: --no-overlay)"
 else
-  command -v cargo >/dev/null || {
-    echo "Error: cargo not found: pacman -S rustup && rustup default stable (or --no-overlay)" >&2
-    exit 1
-  }
-  MISSING="$(pacman -T gtk4 gtk4-layer-shell || true)"
-  # shellcheck disable=SC2086
-  [ -z "$MISSING" ] || sudo pacman -S --needed $MISSING
-  cargo build --release --locked --manifest-path "$REPO/gaze-overlay/Cargo.toml"
-  install -Dm755 "$REPO/gaze-overlay/target/release/gaze-overlay" "$OVERLAY_BIN"
+  TMP="$(mktemp)"
+  fetch_artifact gaze-overlay "$TMP"
+  install -Dm755 "$TMP" "$OVERLAY_BIN"
+  rm -f "$TMP"
   install -Dm644 "$REPO/gaze-overlay/gaze-overlay.service" "$OVERLAY_UNIT"
   systemctl --user daemon-reload
   systemctl --user enable gaze-overlay
@@ -251,9 +315,9 @@ else
     echo "    WARNING: no journal access; add yourself to systemd-journal and log in again"
 fi
 
-echo
+echo "==> 6/6 Verify"
 gaze doctor 2>&1 | grep -E '^Summary|✗|⚠' | sed 's/^/    /' || true
-if grep -q '•' <<< "$FACES"; then
+if gaze list-faces 2>/dev/null | grep -q '•'; then
   echo "==> Done. Test: sudo -k; sudo true"
 else
   echo "==> Done. Enroll your face (in a real terminal): gaze add-face default"
