@@ -161,7 +161,7 @@ if [ "$ACTION" = uninstall ]; then
   echo "==> Done. Gaze itself is still installed (sudo/polkit face auth, enrolled faces)."
   if [ "$PACKAGED" = 1 ]; then
     echo "    Remove the packages with:"
-    echo "      sudo pacman -Rns pad2pro-face-unlock v4l2loopback-erhai v4l2loopback-erhai-lts v4l2loopback-erhai-testing gaze-bridge gaze-overlay"
+    echo "      sudo pacman -Rns pad2pro-face-unlock"
   else
     echo "    Remove it with: sudo pacman -Rns gaze   (also cleans sudo and polkit-1)"
   fi
@@ -203,13 +203,9 @@ elif [ "$PACKAGED" = 0 ]; then
 fi
 if [ "$PACKAGED" = 1 ]; then
   [ -e "$MODULE_DEST" ] || [ -e "$MODULE_DEST.zst" ] || {
-    case "$KREL" in
-      *erhai-testing*) MODULE_PKG=v4l2loopback-erhai-testing ;;
-      *erhai-lts*) MODULE_PKG=v4l2loopback-erhai-lts ;;
-      *) MODULE_PKG=v4l2loopback-erhai ;;
-    esac
     echo "Error: no v4l2loopback module for kernel $KREL ($MODULE_DEST missing)." >&2
-    echo "       Install the matching package: sudo pacman -S $MODULE_PKG" >&2
+    echo "       Update the package: sudo pacman -Syu pad2pro-face-unlock" >&2
+    echo "       (or re-run the px13-face-unlock Build workflow after the kernel update)" >&2
     exit 1
   }
   [ -x "$BRIDGE_BIN" ] || {

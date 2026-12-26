@@ -1,7 +1,24 @@
+_update_depmod() {
+  local dir
+  for dir in /usr/lib/modules/*; do
+    [ -d "$dir/kernel" ] || continue
+    depmod -a "${dir##*/}" 2>/dev/null || true
+  done
+}
+
 post_install() {
+  _update_depmod
   cat <<'EOF'
 Run 'pad2pro-face-setup' as your regular user (once), then enroll your face:
   pad2pro-face-setup
   gaze add-face default
 EOF
+}
+
+post_upgrade() {
+  _update_depmod
+}
+
+post_remove() {
+  _update_depmod
 }

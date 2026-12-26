@@ -5,27 +5,76 @@ pkgrel="${CI_PKGREL:-1}"
 pkgdesc='Face unlock for the OnePlus Pad 2 Pro (braun camera -> v4l2loopback -> Gaze)'
 arch=('aarch64')
 url='https://github.com/shaklow/px13-face-unlock'
-license=('CC0-1.0')
+license=('CC0-1.0' 'MIT' 'GPL-2.0-only')
 depends=(
-  'gaze-bridge'
-  'gaze-overlay'
+  'glibc'
+  'gtk4'
+  'gtk4-layer-shell'
+  'kmod'
   'gaze'
 )
-optdepends=(
-  'v4l2loopback-erhai: v4l2loopback module for linux-erhai'
-  'v4l2loopback-erhai-lts: v4l2loopback module for linux-erhai-lts'
-  'v4l2loopback-erhai-testing: v4l2loopback module for linux-erhai-testing'
-  'noctalia: lock screen empty-password integration'
+optdepends=('noctalia: lock screen empty-password integration')
+conflicts=(
+  'gaze-bridge'
+  'gaze-overlay'
+  'v4l2loopback-erhai'
+  'v4l2loopback-erhai-lts'
+  'v4l2loopback-erhai-testing'
 )
+replaces=(
+  'gaze-bridge'
+  'gaze-overlay'
+  'v4l2loopback-erhai'
+  'v4l2loopback-erhai-lts'
+  'v4l2loopback-erhai-testing'
+)
+makedepends=('rust')
 options=('!debug' '!strip')
 install='pad2pro-face-unlock.install'
-source=("px13-face-unlock-${pkgver}.tar.gz")
-sha256sums=('SKIP')
+source=(
+  "px13-face-unlock-${pkgver}.tar.gz"
+  'v4l2loopback-modules.tar'
+)
+sha256sums=('SKIP' 'SKIP')
+_target="${CARGO_TARGET_DIR:-$srcdir/target}"
+
+build() {
+  cd "$srcdir/px13-face-unlock-$pkgver"
+  CARGO_TARGET_DIR="$_target" cargo build --release --manifest-path gaze-bridge/Cargo.toml
+  CARGO_TARGET_DIR="$_target" cargo build --release --locked --manifest-path gaze-overlay/Cargo.toml
+}
 
 package() {
   local src="$srcdir/px13-face-unlock-$pkgver"
-  install -Dm755 "$src/install.sh" "$pkgdir/usr/share/pad2pro-face-unlock/install.sh"
+  install -Dm755 "$_target/release/gaze-bridge" "$pkgdir/usr/libexec/gaze-bridge"
+  install -Dm755 "$_target/release/gaze-overlay" "$pkgdir/usr/bin/gaze-overlay"
   install -Dm755 "$src/packaging/pad2pro-face-unlock/pad2pro-face-setup" \
     "$pkgdir/usr/bin/pad2pro-face-setup"
+  install -Dm755 "$src/install.sh" "$pkgdir/usr/share/pad2pro-face-unlock/install.sh"
   install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$src/gaze-bridge/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.gaze-bridge"
+  install -Dm644 "$src/gaze-overlay/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.gaze-overlay"
+
+  install -Dm644 "$src/packaging/pad2pro-face-unlock/gaze-bridge.service" \
+    "$pkgdir/usr/lib/systemd/system/gaze-bridge.service"
+  install -Dm644 "$src/packaging/pad2pro-face-unlock/gaze-overlay.service" \
+    "$pkgdir/usr/lib/systemd/user/gaze-overlay.service"
+  install -Dm644 "$src/packaging/pad2pro-face-unlock/gaze-v4l2loopback.conf" \
+    "$pkgdir/etc/modprobe.d/gaze-v4l2loopback.conf"
+  install -Dm644 "$src/packaging/pad2pro-face-unlock/gaze-modules-load.conf" \
+    "$pkgdir/etc/modules-load.d/gaze-v4l2loopback.conf"
+  install -Dm644 "$src/packaging/pad2pro-face-unlock/71-gaze-rgb.rules" \
+    "$pkgdir/etc/udev/rules.d/71-gaze-rgb.rules"
+
+  mkdir -p "$srcdir/modules"
+  tar -xf "$srcdir/v4l2loopback-modules.tar" -C "$srcdir/modules"
+  local ko krel
+  for ko in "$srcdir/modules"/v4l2loopback-*.ko; do
+    [ -f "$ko" ] || continue
+    krel="$(basename "$ko" .ko)"
+    krel="${krel#v4l2loopback-}"
+    install -Dm644 "$ko" "$pkgdir/usr/lib/modules/$krel/extra/v4l2loopback.ko"
+  done
 }

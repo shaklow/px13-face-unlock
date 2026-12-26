@@ -60,19 +60,17 @@ The password keeps working everywhere as fallback (`pam_gaze.so` is
 The repo is built on GitHub's native arm64 runners (`ubuntu-24.04-arm` in an
 Arch Linux ARM container) by `.github/workflows/build.yml`:
 
-- `gaze-bridge` (Rust, aarch64)
-- `gaze-overlay` (Rust + GTK4 + gtk4-layer-shell, aarch64)
-- `v4l2loopback.ko` built against the main and testing kernel headers:
-  `linux-erhai-headers`, `linux-erhai-lts-headers` and
-  `linux-erhai-testing-headers`
+- `gaze-bridge` (Rust, aarch64) and `gaze-overlay` (Rust + GTK4 + gtk4-layer-shell)
+- `v4l2loopback.ko` built for `linux-erhai`, `linux-erhai-lts` and
+  `linux-erhai-testing` (one module per kernel, bundled into the package)
 
 Every push to `main` and every manual `workflow_dispatch` uploads a workflow
 artifact and refreshes the prerelease `ci-latest` with:
 
-- `gaze-bridge`
-- `gaze-overlay`
-- `v4l2loopback-<kernel release>.ko`
-- `SHA256SUMS`
+- `pad2pro-face-unlock-<version>-aarch64.pkg.tar.xz`
+- raw `gaze-bridge`, `gaze-overlay`
+- `v4l2loopback-<kernel release>.ko` for each kernel
+- `manifest.json`, `SHA256SUMS`
 
 When a kernel updates, the module artifacts are rebuilt with new versions;
 re-run the workflow (or wait for the next push) to pick up new headers.
@@ -87,29 +85,28 @@ Prerequisites on the tablet:
 
 ### Arch packages (recommended)
 
-Every push to `main` builds six packages with `makepkg` and attaches them to
-the `ci-latest` release:
+Every push to `main` builds one all-in-one package with `makepkg` and
+attaches it to the `ci-latest` release:
 
-- `pad2pro-face-unlock` — setup helper and meta package (depends on `gaze-bridge`, `gaze-overlay`, `gaze`)
-- `gaze-bridge` — relay binary, systemd unit, udev rule, modprobe/modules-load config
-- `gaze-overlay` — overlay binary and user service (depends on `gtk4`, `gtk4-layer-shell`)
-- kernel modules, one per kernel series:
-  - `v4l2loopback-erhai` — for `linux-erhai` (main kernel)
-  - `v4l2loopback-erhai-lts` — for `linux-erhai-lts`
-  - `v4l2loopback-erhai-testing` — for `linux-erhai-testing` (testing kernel)
-
-Install exactly the module package matching `uname -r`:
+- `pad2pro-face-unlock` — `gaze-bridge`, `gaze-overlay`, systemd units, udev
+  rule, modprobe/modules-load config, the setup helper and the
+  `v4l2loopback.ko` modules for `linux-erhai`, `linux-erhai-lts` and
+  `linux-erhai-testing` (so switching between those kernels needs no extra
+  module package). It conflicts with and replaces the earlier split packages
+  (`gaze-bridge`, `gaze-overlay`, `v4l2loopback-erhai*`).
 
 ```sh
 gh release download ci-latest -R shaklow/px13-face-unlock -D dist --clobber
-# main kernel (linux-erhai); use v4l2loopback-erhai-lts or -erhai-testing for the others
-sudo pacman -U dist/pad2pro-face-unlock-*.pkg.tar.* \
-               dist/gaze-bridge-*.pkg.tar.* \
-               dist/gaze-overlay-*.pkg.tar.* \
-               dist/v4l2loopback-erhai-[0-9]*-*.pkg.tar.*
+sudo pacman -U dist/pad2pro-face-unlock-*.pkg.tar.*
 pad2pro-face-setup               # once, as your regular user (asks for sudo)
 gaze add-face default            # enroll; run in a real terminal (TUI)
 ```
+
+The package install hooks run `depmod` for every installed kernel, and
+`gaze-bridge.service` runs `depmod -a` before `modprobe`, so after installing
+one kernel module package for all your kernels you can switch kernels
+directly. When a kernel package itself updates to a new `uname -r`, rebuild
+the workflow and update `pad2pro-face-unlock`.
 
 If you previously installed with the raw `install.sh`, run
 `bash install.sh uninstall` first (or pass `--overwrite` to `pacman -U`) so
@@ -119,7 +116,7 @@ the package files do not conflict with the old copies.
 udev permissions, enables `gaze-bridge` and `gazed`, updates
 `/etc/gaze/config.toml`, PAM (`/etc/pam.d/login`) and Noctalia's config, and
 enables the overlay user service. Remove the packages with
-`sudo pacman -Rns pad2pro-face-unlock v4l2loopback-erhai gaze-bridge gaze-overlay`
+`sudo pacman -Rns pad2pro-face-unlock`
 (run `pad2pro-face-setup uninstall` first to revert PAM/Noctalia settings).
 
 ### Raw installer (alternate)
