@@ -274,6 +274,18 @@ const V4L2_FIELD_NONE: u32 = 1;
 /// `_IOWR('V', 5, struct v4l2_format)` with a 208-byte v4l2_format
 /// (asm-generic ioctl encoding, used on arm64).
 const VIDIOC_S_FMT: u64 = 0xc0d05605;
+/// `_IOWR('V', 28, struct v4l2_control)` (8-byte v4l2_control).
+const VIDIOC_S_CTRL: u64 = 0xc008561c;
+/// v4l2loopback's private `keep_format` control: with it set, a capture
+/// reader may start streaming before the writer has written a frame, which
+/// is what lets gaze-bridge open braun only once Gaze opens the node.
+const V4L2_CID_KEEP_FORMAT: u32 = 0x0098f900;
+
+#[repr(C)]
+struct V4l2Control {
+    id: u32,
+    value: i32,
+}
 
 /// `struct v4l2_pix_format` from linux/videodev2.h.
 #[repr(C)]
@@ -367,6 +379,24 @@ impl Loopback {
         let actual = unsafe { fmt.fmt.pix };
         let (actual_width, actual_height, actual_format) =
             (actual.width, actual.height, actual.pixelformat);
+        let keep_format = V4l2Control {
+            id: V4L2_CID_KEEP_FORMAT,
+            value: 1,
+        };
+        // SAFETY: `keep_format` is a valid 8-byte struct v4l2_control.
+        if unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                VIDIOC_S_CTRL as libc::c_ulong,
+                &keep_format,
+            )
+        } < 0
+        {
+            let error = io::Error::last_os_error();
+            return Err(format!(
+                "cannot set keep_format on {path} (v4l2loopback too old?): {error}"
+            ));
+        }
         if actual_width != width || actual_height != height || actual_format != V4L2_PIX_FMT_ABGR32 {
             return Err(format!(
                 "{path} negotiated {}x{} fourcc {:#010x}, wanted {width}x{height} ABGR32",

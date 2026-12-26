@@ -241,7 +241,8 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now gaze-bridge
+sudo systemctl enable gaze-bridge >/dev/null
+sudo systemctl restart gaze-bridge
 sleep 1
 if ! systemctl is-active --quiet gaze-bridge; then
   echo "    WARNING: gaze-bridge is not running:"
@@ -305,13 +306,19 @@ echo "==> 5/6 Face ID-style overlay"
 if [ "$OVERLAY" = 0 ]; then
   echo "    (skipped: --no-overlay)"
 else
+  MISSING_PKGS="$(pacman -T gtk4 gtk4-layer-shell 2>/dev/null || true)"
+  if [ -n "$MISSING_PKGS" ]; then
+    # shellcheck disable=SC2086
+    sudo pacman -S --needed --noconfirm $MISSING_PKGS
+  fi
   TMP="$(mktemp)"
   fetch_artifact gaze-overlay "$TMP"
   install -Dm755 "$TMP" "$OVERLAY_BIN"
   rm -f "$TMP"
   install -Dm644 "$REPO/gaze-overlay/gaze-overlay.service" "$OVERLAY_UNIT"
   systemctl --user daemon-reload
-  systemctl --user enable gaze-overlay
+  systemctl --user enable gaze-overlay >/dev/null 2>&1 || true
+  systemctl --user reset-failed gaze-overlay 2>/dev/null || true
   systemctl --user restart gaze-overlay 2>/dev/null ||
     echo "    (not started: no graphical session; starts with the next login)"
   echo "    Installed $OVERLAY_BIN and the gaze-overlay user service"
