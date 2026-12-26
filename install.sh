@@ -10,7 +10,8 @@
 # Noctalia lock screen and TTY login (sudo and polkit come with the gaze
 # package) and installs the Face ID-style overlay. Idempotent.
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "Error: install.sh failed at line $LINENO (exit $?)" >&2' ERR
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RELEASE_TAG="${RELEASE_TAG:-ci-latest}"
@@ -169,10 +170,10 @@ echo "    gaze $(gaze --version 2>/dev/null | awk '{print $2}'), kernel $KREL"
 
 echo "==> 1/6 v4l2loopback module and bridge (requires sudo)"
 if [ ! -e "$MODULE_DEST" ] && [ ! -e "$MODULE_DEST.zst" ]; then
-  TMP="$(mktemp)"
+  TMP="$(mktemp --suffix=.ko)"
   fetch_artifact "v4l2loopback-$KREL.ko" "$TMP"
   if command -v modinfo >/dev/null; then
-    VM="$(modinfo -F vermagic "$TMP" 2>/dev/null | awk '{print $1}')"
+    VM="$(modinfo -F vermagic "$TMP" 2>/dev/null | awk '{print $1}')" || VM=""
     [ "$VM" = "$KREL" ] || {
       echo "Error: artifact v4l2loopback-$KREL.ko has vermagic '${VM:-unknown}', not '$KREL'." >&2
       echo "       Re-run the CI workflow (it builds against the latest erhai-testing headers)." >&2
@@ -204,7 +205,7 @@ for _ in $(seq 1 20); do [ -e "$CAMERA_DEVICE" ] && break; sleep 0.1; done
   exit 1
 }
 if command -v v4l2-ctl >/dev/null; then
-  DRIVER="$(v4l2-ctl -d "$CAMERA_DEVICE" --info 2>/dev/null | awk -F': ' '/Driver name/{print $2}')"
+  DRIVER="$(v4l2-ctl -d "$CAMERA_DEVICE" --info 2>/dev/null | awk -F': ' '/Driver name/{print $2}')" || true
   [ "$DRIVER" = "v4l2 loopback" ] || {
     echo "Error: $CAMERA_DEVICE is not the v4l2loopback device (driver: ${DRIVER:-unknown})." >&2
     exit 1
