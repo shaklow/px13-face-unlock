@@ -95,7 +95,7 @@ jobs:
           set -euo pipefail
           ls -la dist
           file dist/gaze-bridge dist/gaze-overlay "dist/v4l2loopback-$KREL.ko"
-          for pkg in dist/*.pkg.tar.zst; do
+          for pkg in dist/*.pkg.tar.*; do
             echo "== $pkg"
             pacman -Qp --info "$pkg"
           done

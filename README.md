@@ -97,10 +97,10 @@ the `ci-latest` release:
 
 ```sh
 gh release download ci-latest -R shaklow/px13-face-unlock -D dist --clobber
-sudo pacman -U dist/pad2pro-face-unlock-*.pkg.tar.zst \
-               dist/gaze-bridge-*.pkg.tar.zst \
-               dist/gaze-overlay-*.pkg.tar.zst \
-               dist/v4l2loopback-erhai-testing-*.pkg.tar.zst
+sudo pacman -U dist/pad2pro-face-unlock-*.pkg.tar.* \
+               dist/gaze-bridge-*.pkg.tar.* \
+               dist/gaze-overlay-*.pkg.tar.* \
+               dist/v4l2loopback-erhai-testing-*.pkg.tar.*
 pad2pro-face-setup               # once, as your regular user (asks for sudo)
 gaze add-face default            # enroll; run in a real terminal (TUI)
 ```

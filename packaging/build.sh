@@ -51,7 +51,10 @@ build_pkg() {
     cd "$pkgdir"
     rm -rf src pkg
     makepkg --force --noconfirm --nodeps --cleanbuild --clean
-    mv -f -- *.pkg.tar.zst "$DIST/"
+    shopt -s nullglob
+    pkgs=( *.pkg.tar.zst *.pkg.tar.xz )
+    [ "${#pkgs[@]}" -gt 0 ] || { echo "Error: makepkg produced no package in $pkgdir" >&2; exit 1; }
+    mv -f -- "${pkgs[@]}" "$DIST/"
   )
 }
 
@@ -80,4 +83,4 @@ build_pkg v4l2loopback-erhai-testing
 cp -f "$TARGET_DIR/release/gaze-bridge" "$DIST/gaze-bridge"
 cp -f "$TARGET_DIR/release/gaze-overlay" "$DIST/gaze-overlay"
 echo "==> Packages in $DIST:"
-ls -lh "$DIST"/*.pkg.tar.zst
+ls -lh "$DIST"/*.pkg.tar.*
