@@ -199,24 +199,24 @@ if [ ! -e /sys/module/v4l2loopback ]; then
   sudo modprobe v4l2loopback
 fi
 for _ in $(seq 1 20); do [ -e "$CAMERA_DEVICE" ] && break; sleep 0.1; done
+sudo udevadm settle 2>/dev/null || true
 [ -e "$CAMERA_DEVICE" ] || {
   echo "Error: $CAMERA_DEVICE did not appear after loading v4l2loopback." >&2
   echo "       Check: sudo dmesg | tail; sudo modinfo v4l2loopback" >&2
   exit 1
 }
-if command -v v4l2-ctl >/dev/null; then
-  DRIVER="$(v4l2-ctl -d "$CAMERA_DEVICE" --info 2>/dev/null | awk -F': ' '/Driver name/{print $2}')" || true
-  [ "$DRIVER" = "v4l2 loopback" ] || {
-    echo "Error: $CAMERA_DEVICE is not the v4l2loopback device (driver: ${DRIVER:-unknown})." >&2
-    exit 1
-  }
-fi
+NODE_NAME="$(cat "/sys/class/video4linux/video$VIDEO_NR/name" 2>/dev/null || true)"
+[ "$NODE_NAME" = "gaze-rgb" ] || {
+  echo "Error: $CAMERA_DEVICE is not the gaze-rgb v4l2loopback node (name: ${NODE_NAME:-missing})." >&2
+  exit 1
+}
 cat <<EOF | sudo install -Dm644 /dev/stdin "$UDEV_RULE"
 # Gaze's RGB loopback node: root:video 0660 without the seat uaccess ACL.
 KERNEL=="video$VIDEO_NR", SUBSYSTEM=="video4linux", TAG-="uaccess", OWNER="root", GROUP="video", MODE="0660"
 EOF
 sudo udevadm control --reload-rules 2>/dev/null || true
 sudo udevadm trigger --action=change --sysname-match="video$VIDEO_NR" 2>/dev/null || true
+sudo udevadm settle 2>/dev/null || true
 sudo chown root:video "$CAMERA_DEVICE"
 sudo chmod 0660 "$CAMERA_DEVICE"
 sudo setfacl -b "$CAMERA_DEVICE" 2>/dev/null || true
