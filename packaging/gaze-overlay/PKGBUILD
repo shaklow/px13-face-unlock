@@ -1,7 +1,7 @@
 # Maintainer: Erenche <121038637+shaklow@users.noreply.github.com>
 pkgname=gaze-overlay
 pkgver=0.1.0
-pkgrel=1
+pkgrel="${CI_PKGREL:-1}"
 pkgdesc='Face ID-style overlay for Gaze face authentication'
 arch=('aarch64')
 url='https://github.com/shaklow/px13-face-unlock'

@@ -13,6 +13,8 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="${DIST:-$ROOT/dist}"
 KREL="${1:-${ERHAI_KREL:-$(uname -r)}}"
+CI_PKGREL="${CI_PKGREL:-1}"
+case "$CI_PKGREL" in (*[!0-9]*|'') echo "Error: CI_PKGREL must be numeric (got '$CI_PKGREL')" >&2; exit 1 ;; esac
 SRC_NAME="px13-face-unlock-0.1.0"
 SRC_TAR="$SRC_NAME.tar.gz"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target-packages}"
@@ -25,6 +27,7 @@ command -v makepkg >/dev/null || { echo "Error: makepkg not found (install pacma
 mkdir -p "$DIST" "$TARGET_DIR"
 export CARGO_TARGET_DIR="$TARGET_DIR"
 export ERHAI_KREL="$KREL"
+export CI_PKGREL
 export DIST
 
 create_source_tar() {

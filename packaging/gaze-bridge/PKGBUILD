@@ -1,7 +1,7 @@
 # Maintainer: Erenche <121038637+shaklow@users.noreply.github.com>
 pkgname=gaze-bridge
 pkgver=0.1.0
-pkgrel=1
+pkgrel="${CI_PKGREL:-1}"
 pkgdesc='Relay braun camera previews to v4l2loopback for Gaze (OnePlus Pad 2 Pro)'
 arch=('aarch64')
 url='https://github.com/shaklow/px13-face-unlock'

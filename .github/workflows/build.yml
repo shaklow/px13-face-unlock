@@ -86,6 +86,7 @@ jobs:
           chown -R builder:builder "$GITHUB_WORKSPACE"
           sudo -H -u builder env \
             KREL="$KREL" \
+            CI_PKGREL="$GITHUB_RUN_NUMBER" \
             DIST="$GITHUB_WORKSPACE/dist" \
             CARGO_TARGET_DIR=/tmp/gaze-cargo-target \
             bash "$GITHUB_WORKSPACE/packaging/build.sh" "$KREL"
@@ -99,6 +100,37 @@ jobs:
             echo "== $pkg"
             pacman -Qp --info "$pkg"
           done
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          dist = Path("dist")
+          packages = []
+          for package in sorted(dist.glob("*.pkg.tar.*")):
+              text = subprocess.check_output(["bsdtar", "-xOf", str(package), ".PKGINFO"], text=True)
+              fields = {}
+              for line in text.splitlines():
+                  if " = " in line:
+                      key, value = line.split(" = ", 1)
+                      fields.setdefault(key, value)
+              data = package.read_bytes()
+              packages.append({
+                  "name": fields["pkgname"],
+                  "version": fields["pkgver"],
+                  "arch": fields["arch"],
+                  "filename": package.name,
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "size": len(data),
+              })
+          manifest = {
+              "source": os.environ["GITHUB_SHA"],
+              "run": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "kernel_release": os.environ["KREL"],
+              "packages": packages,
+          }
+          (dist / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+          print(json.dumps(manifest, indent=2))
+          PY
           (cd dist && rm -f SHA256SUMS && sha256sum $(ls | grep -vx SHA256SUMS) > SHA256SUMS && cat SHA256SUMS)
 
       - name: Upload workflow artifact
@@ -116,11 +148,22 @@ jobs:
           set -euo pipefail
           REPO="$GITHUB_REPOSITORY"
           DIST="$GITHUB_WORKSPACE/dist"
+          NOTES="Rolling build from main (kernel $KREL): Arch packages, raw binaries and v4l2loopback.ko.
+
+          Source: $GITHUB_SHA
+          Kernel: $KREL
+          Build: https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID"
           if gh release view ci-latest -R "$REPO" >/dev/null 2>&1; then
             gh release upload ci-latest -R "$REPO" "$DIST"/* --clobber
+            gh release edit ci-latest -R "$REPO" --notes "$NOTES"
+            while IFS= read -r name; do
+              case "$name" in *.pkg.tar.*)
+                [ -e "$DIST/$name" ] || gh release delete-asset ci-latest -R "$REPO" "$name" -y ;;
+              esac
+            done < <(gh release view ci-latest -R "$REPO" --json assets --jq '.assets[].name')
           else
             gh release create ci-latest -R "$REPO" --prerelease \
               --title "CI latest (aarch64 packages)" \
-              --notes "Rolling build from main (kernel $KREL): Arch packages, raw binaries and v4l2loopback.ko" \
+              --notes "$NOTES" \
               "$DIST"/*
           fi

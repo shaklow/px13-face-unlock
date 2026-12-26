@@ -2,12 +2,15 @@
 # The kernel release is passed by packaging/build.sh (ERHAI_KREL), e.g.
 # 7.4.0-perpetua-erhai-testing-1.
 _krel="${ERHAI_KREL:-7.4.0-perpetua-erhai-testing-1}"
+_build="${CI_PKGREL:-1}"
+[[ "$_build" =~ ^[0-9]+$ ]] || { echo "CI_PKGREL must be a number: $_build" >&2; exit 1; }
 pkgname=v4l2loopback-erhai-testing
 pkgver="${_krel%%-*}"
-pkgrel=1
 _rev="${_krel##*-}"
 if [[ "$_rev" =~ ^[0-9]+$ ]]; then
-  pkgrel="$_rev"
+  pkgrel="${_rev}.${_build}"
+else
+  pkgrel="1.${_build}"
 fi
 pkgdesc="v4l2loopback kernel module for linux-erhai-testing ($_krel)"
 arch=('aarch64')

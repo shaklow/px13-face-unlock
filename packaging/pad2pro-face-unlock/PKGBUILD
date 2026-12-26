@@ -1,7 +1,7 @@
 # Maintainer: Erenche <121038637+shaklow@users.noreply.github.com>
 pkgname=pad2pro-face-unlock
 pkgver=0.1.0
-pkgrel=1
+pkgrel="${CI_PKGREL:-1}"
 pkgdesc='Face unlock for the OnePlus Pad 2 Pro (braun camera -> v4l2loopback -> Gaze)'
 arch=('aarch64')
 url='https://github.com/shaklow/px13-face-unlock'
