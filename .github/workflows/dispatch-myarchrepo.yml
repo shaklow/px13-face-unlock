@@ -26,5 +26,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.MYARCHREPO_DISPATCH_TOKEN }}
         run: |
-          : "${GH_TOKEN:?Set MYARCHREPO_DISPATCH_TOKEN with Actions write access to shaklow/my-arch-repo}"
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "MYARCHREPO_DISPATCH_TOKEN is not configured; my-arch-repo's scheduled run will import the release."
+            exit 0
+          fi
           gh workflow run build.yml --repo shaklow/my-arch-repo --ref main -f pad2pro_only=true
