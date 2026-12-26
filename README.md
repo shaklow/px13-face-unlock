@@ -62,9 +62,9 @@ Arch Linux ARM container) by `.github/workflows/build.yml`:
 
 - `gaze-bridge` (Rust, aarch64)
 - `gaze-overlay` (Rust + GTK4 + gtk4-layer-shell, aarch64)
-- `v4l2loopback.ko` built against `linux-erhai-testing-headers` from the
-  `myarchrepo-erhai-testing` repo (currently kernel
-  `7.4.0-perpetua-erhai-testing-1`)
+- `v4l2loopback.ko` built against the main and testing kernel headers:
+  `linux-erhai-headers`, `linux-erhai-lts-headers` and
+  `linux-erhai-testing-headers`
 
 Every push to `main` and every manual `workflow_dispatch` uploads a workflow
 artifact and refreshes the prerelease `ci-latest` with:
@@ -74,8 +74,8 @@ artifact and refreshes the prerelease `ci-latest` with:
 - `v4l2loopback-<kernel release>.ko`
 - `SHA256SUMS`
 
-When the running kernel changes, the module artifact name changes with it;
-re-run the workflow (it builds against the latest testing headers).
+When a kernel updates, the module artifacts are rebuilt with new versions;
+re-run the workflow (or wait for the next push) to pick up new headers.
 
 ## Install
 
@@ -87,20 +87,26 @@ Prerequisites on the tablet:
 
 ### Arch packages (recommended)
 
-Every push to `main` builds four packages with `makepkg` and attaches them to
+Every push to `main` builds six packages with `makepkg` and attaches them to
 the `ci-latest` release:
 
-- `pad2pro-face-unlock` — setup helper and meta package (depends on the three below and `gaze`)
+- `pad2pro-face-unlock` — setup helper and meta package (depends on `gaze-bridge`, `gaze-overlay`, `gaze`)
 - `gaze-bridge` — relay binary, systemd unit, udev rule, modprobe/modules-load config
 - `gaze-overlay` — overlay binary and user service (depends on `gtk4`, `gtk4-layer-shell`)
-- `v4l2loopback-erhai-testing` — kernel module for the current erhai-testing kernel
+- kernel modules, one per kernel series:
+  - `v4l2loopback-erhai` — for `linux-erhai` (main kernel)
+  - `v4l2loopback-erhai-lts` — for `linux-erhai-lts`
+  - `v4l2loopback-erhai-testing` — for `linux-erhai-testing` (testing kernel)
+
+Install exactly the module package matching `uname -r`:
 
 ```sh
 gh release download ci-latest -R shaklow/px13-face-unlock -D dist --clobber
+# main kernel (linux-erhai); use v4l2loopback-erhai-lts or -erhai-testing for the others
 sudo pacman -U dist/pad2pro-face-unlock-*.pkg.tar.* \
                dist/gaze-bridge-*.pkg.tar.* \
                dist/gaze-overlay-*.pkg.tar.* \
-               dist/v4l2loopback-erhai-testing-*.pkg.tar.*
+               dist/v4l2loopback-erhai-[0-9]*-*.pkg.tar.*
 pad2pro-face-setup               # once, as your regular user (asks for sudo)
 gaze add-face default            # enroll; run in a real terminal (TUI)
 ```
@@ -113,7 +119,7 @@ the package files do not conflict with the old copies.
 udev permissions, enables `gaze-bridge` and `gazed`, updates
 `/etc/gaze/config.toml`, PAM (`/etc/pam.d/login`) and Noctalia's config, and
 enables the overlay user service. Remove the packages with
-`sudo pacman -Rns pad2pro-face-unlock v4l2loopback-erhai-testing gaze-bridge gaze-overlay`
+`sudo pacman -Rns pad2pro-face-unlock v4l2loopback-erhai gaze-bridge gaze-overlay`
 (run `pad2pro-face-setup uninstall` first to revert PAM/Noctalia settings).
 
 ### Raw installer (alternate)

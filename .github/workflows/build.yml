@@ -38,6 +38,11 @@ jobs:
           pacman -Syu --noconfirm
           cat >> /etc/pacman.conf <<'EOF'
 
+          [myarchrepo]
+          SigLevel = Never
+          Server = https://repo.erenche.one/$arch
+          Server = https://github.com/shaklow/my-arch-repo/releases/download/packages-$arch
+
           [myarchrepo-erhai-testing]
           SigLevel = Never
           Server = https://repo.erenche.one/testing/$arch
@@ -46,36 +51,43 @@ jobs:
           pacman -Sy --noconfirm
           pacman -S --noconfirm --needed \
             git rust pkgconf gtk4 gtk4-layer-shell \
-            linux-erhai-testing-headers zstd github-cli \
+            linux-erhai-headers linux-erhai-lts-headers linux-erhai-testing-headers \
+            zstd github-cli \
             sudo fakeroot
           rustc --version
           cargo --version
 
-      - name: Build v4l2loopback module for erhai-testing
+      - name: Build v4l2loopback modules for main and testing kernels
         run: |
           set -euo pipefail
-          KREL=$(pacman -Ql linux-erhai-testing-headers |
-            sed -n 's|.*/usr/lib/modules/\([^/]*\)/build/include/config/kernel\.release$|\1|p')
-          test -n "$KREL"
-          echo "Kernel release: $KREL"
-          BUILD_DIR="/usr/lib/modules/$KREL/build"
-          test -f "$BUILD_DIR/Makefile"
-          test -f "$BUILD_DIR/Module.symvers"
-          echo "KREL=$KREL" >> "$GITHUB_ENV"
-
           git clone https://github.com/umlaeute/v4l2loopback.git /tmp/v4l2loopback
           git -C /tmp/v4l2loopback checkout 10231486c47a264f850f148051bc23325034bcb7
-          make -C "$BUILD_DIR" M=/tmp/v4l2loopback modules
-
-          KO=$(find /tmp/v4l2loopback -maxdepth 1 -name 'v4l2loopback.ko*' | head -n1)
-          test -n "$KO"
-          if [[ "$KO" == *.zst ]]; then
-            zstd -d -f "$KO" -o /tmp/v4l2loopback.ko
-            KO=/tmp/v4l2loopback.ko
-          fi
-          modinfo -F vermagic "$KO"
           mkdir -p dist
-          cp "$KO" "dist/v4l2loopback-$KREL.ko"
+          KERNELS=()
+          for headers in linux-erhai-headers linux-erhai-lts-headers linux-erhai-testing-headers; do
+            KREL=$(pacman -Ql "$headers" |
+              sed -n 's|.*/usr/lib/modules/\([^/]*\)/build/include/config/kernel\.release$|\1|p')
+            test -n "$KREL"
+            echo "Building v4l2loopback for $KREL ($headers)"
+            BUILD_DIR="/usr/lib/modules/$KREL/build"
+            test -f "$BUILD_DIR/Makefile"
+            test -f "$BUILD_DIR/Module.symvers"
+            make -C "$BUILD_DIR" M=/tmp/v4l2loopback clean >/dev/null 2>&1 || true
+            rm -f /tmp/v4l2loopback/v4l2loopback.ko /tmp/v4l2loopback/v4l2loopback.ko.zst
+            make -C "$BUILD_DIR" M=/tmp/v4l2loopback modules
+            shopt -s nullglob
+            kos=( /tmp/v4l2loopback/v4l2loopback.ko* )
+            [ "${#kos[@]}" -gt 0 ] || { echo "No v4l2loopback.ko built for $KREL" >&2; exit 1; }
+            KO="${kos[0]}"
+            if [[ "$KO" == *.zst ]]; then
+              zstd -d -f "$KO" -o /tmp/v4l2loopback.ko
+              KO=/tmp/v4l2loopback.ko
+            fi
+            modinfo -F vermagic "$KO"
+            cp "$KO" "dist/v4l2loopback-$KREL.ko"
+            KERNELS+=("$KREL")
+          done
+          echo "KERNELS=${KERNELS[*]}" >> "$GITHUB_ENV"
 
       - name: Build Arch Linux packages
         run: |
@@ -85,17 +97,16 @@ jobs:
           chmod 440 /etc/sudoers.d/builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
           sudo -H -u builder env \
-            KREL="$KREL" \
             CI_PKGREL="$GITHUB_RUN_NUMBER" \
             DIST="$GITHUB_WORKSPACE/dist" \
             CARGO_TARGET_DIR=/tmp/gaze-cargo-target \
-            bash "$GITHUB_WORKSPACE/packaging/build.sh" "$KREL"
+            bash "$GITHUB_WORKSPACE/packaging/build.sh"
 
       - name: Stage artifacts
         run: |
           set -euo pipefail
           ls -la dist
-          file dist/gaze-bridge dist/gaze-overlay "dist/v4l2loopback-$KREL.ko"
+          file dist/gaze-bridge dist/gaze-overlay dist/v4l2loopback-*.ko
           for pkg in dist/*.pkg.tar.*; do
             echo "== $pkg"
             pacman -Qp --info "$pkg"
@@ -125,7 +136,7 @@ jobs:
               "source": os.environ["GITHUB_SHA"],
               "run": int(os.environ["GITHUB_RUN_ID"]),
               "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
-              "kernel_release": os.environ["KREL"],
+              "kernels": sorted(os.environ["KERNELS"].split()),
               "packages": packages,
           }
           (dist / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -148,10 +159,11 @@ jobs:
           set -euo pipefail
           REPO="$GITHUB_REPOSITORY"
           DIST="$GITHUB_WORKSPACE/dist"
-          NOTES="Rolling build from main (kernel $KREL): Arch packages, raw binaries and v4l2loopback.ko.
+          KERNELS_PRETTY=$(printf '%s' "$KERNELS" | tr ' ' ',' | sed 's/,/, /g')
+          NOTES="Rolling build from main (kernels $KERNELS_PRETTY): Arch packages, raw binaries and v4l2loopback.ko.
 
           Source: $GITHUB_SHA
-          Kernel: $KREL
+          Kernels: $KERNELS_PRETTY
           Build: https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID"
           if gh release view ci-latest -R "$REPO" >/dev/null 2>&1; then
             gh release upload ci-latest -R "$REPO" "$DIST"/* --clobber

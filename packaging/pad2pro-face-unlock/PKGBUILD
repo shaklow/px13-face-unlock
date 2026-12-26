@@ -9,10 +9,14 @@ license=('CC0-1.0')
 depends=(
   'gaze-bridge'
   'gaze-overlay'
-  'v4l2loopback-erhai-testing'
   'gaze'
 )
-optdepends=('noctalia: lock screen empty-password integration')
+optdepends=(
+  'v4l2loopback-erhai: v4l2loopback module for linux-erhai'
+  'v4l2loopback-erhai-lts: v4l2loopback module for linux-erhai-lts'
+  'v4l2loopback-erhai-testing: v4l2loopback module for linux-erhai-testing'
+  'noctalia: lock screen empty-password integration'
+)
 options=('!debug' '!strip')
 install='pad2pro-face-unlock.install'
 source=("px13-face-unlock-${pkgver}.tar.gz")
