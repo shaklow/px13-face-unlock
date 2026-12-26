@@ -61,8 +61,9 @@ jobs:
       - name: Build v4l2loopback module for erhai-testing
         run: |
           set -euo pipefail
-          HDRS=$(pacman -Ql linux-erhai-testing-headers | awk '$2 ~ /\/build\/include\/config\/kernel\.release$/ {print $2; exit}')
-          KREL=$(cat "$HDRS")
+          KREL=$(pacman -Ql linux-erhai-testing-headers |
+            sed -n 's|.*/usr/lib/modules/\([^/]*\)/build/include/config/kernel\.release$|\1|p')
+          test -n "$KREL"
           echo "Kernel release: $KREL"
           BUILD_DIR="/usr/lib/modules/$KREL/build"
           test -f "$BUILD_DIR/Makefile"
